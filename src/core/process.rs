@@ -35,7 +35,7 @@ pub fn start(paths: Paths, server: Arc<Server>) {
         l.stopping_since = None;
         l.kill = false;
         l.restart = false;
-        l.played = false;
+        l.hurry = false;
         true
     });
     if !started {
@@ -203,7 +203,8 @@ fn supervise(server: &Arc<Server>, mut child: Child) {
     }
     let _ = std::fs::remove_file(server.dir.join(PID_FILE));
 
-    let crash = server.update(|l| {
+    let old = backup::is_old(server);
+    let (crash, work) = server.update(|l| {
         let clean = exit.is_some_and(|s| s.success());
         let asked = l.status == Status::Stopping;
         let was_ready = l.ready_at.is_some();
@@ -230,12 +231,18 @@ fn supervise(server: &Arc<Server>, mut child: Child) {
         l.note("Server stopped");
         let Status::Crashed(why) = &l.status else {
             l.crashed_while_running = false;
-            return None;
+            // Short games would otherwise never be backed up. Claim the server now,
+            // so nothing sees it as finished before the backup starts.
+            let wanted = old && l.played && l.job.is_none() && !(l.kill || l.restart || l.hurry);
+            return (None, wanted.then(|| server.occupy(l, "Backing up")));
         };
         l.crashed_while_running = was_ready;
         l.crashes.push(Instant::now());
-        Some(why.clone())
+        (Some(why.clone()), None)
     });
+    if let Some(work) = work {
+        backup::run(server, backup::Kind::Automatic, work);
+    }
     if let Some(why) = crash {
         alerts::problem(format!("{} stopped", server.config().name), &why);
     }

@@ -5,7 +5,7 @@
 Run Minecraft servers on your own computer. Scamper is one small native program for Linux, macOS and Windows. It downloads the server and the right version of Java for you.
 
 - **Vanilla, Paper and Fabric**, from Minecraft 1.8 to the newest release
-- **Backups** by hand or on a schedule, put back with one click
+- **Backups** by hand, on a schedule and after you play, put back with one click
 - **Updates** to newer versions, with a backup made first
 - **Plugins and mods** from [Modrinth](https://modrinth.com), found, installed and updated inside Scamper
 - **Players**: see who's online, and manage the allowlist, operators and bans
@@ -14,9 +14,11 @@ Run Minecraft servers on your own computer. Scamper is one small native program 
 - **Your own worlds**: start from a seed, or bring one from single player
 - **Safe by default**: closing Scamper saves and stops your servers first, downloads are verified where the publisher provides a checksum, and old versions get the Log4Shell fix
 
-## Run it
+## Download
 
-You need [Rust](https://rustup.rs). Then:
+Get Scamper for Windows, macOS or Linux from the [latest release](https://github.com/nimblebrisk/scamper/releases/latest). That page also explains the warning Windows or macOS shows the first time. Only the person hosting needs Scamper: friends who join just need Minecraft: Java Edition.
+
+To build it yourself, install [Rust](https://rustup.rs), then:
 
 ```sh
 cargo run --release

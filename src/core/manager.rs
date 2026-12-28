@@ -143,6 +143,12 @@ impl Manager {
         }
     }
 
+    /// Skip backups that would start when servers stop. Call it before `stop_all`,
+    /// which cancels any already under way.
+    pub fn hurry(&self) {
+        self.servers.iter().for_each(|s| s.update(|l| l.hurry = true));
+    }
+
     pub fn live_count(&self) -> usize {
         self.servers.iter().filter(|s| s.live(|l| l.status.is_live())).count()
     }

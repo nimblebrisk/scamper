@@ -133,6 +133,8 @@ pub struct Live {
     pub backups_changed: u64,
     /// Someone has played since the last backup.
     pub(super) played: bool,
+    /// Don't back up when it stops: the computer may be shutting down.
+    pub(super) hurry: bool,
     /// When an automatic backup was last attempted.
     pub(super) backup_tried: Option<Instant>,
     /// How many times the server has said it finished saving.
@@ -181,6 +183,7 @@ impl Server {
                 restart_at: None,
                 backups_changed: 0,
                 played: false,
+                hurry: false,
                 backup_tried: None,
                 saves: 0,
                 crashes: Vec::new(),
@@ -242,13 +245,18 @@ impl Server {
             if !suits(&l.status) {
                 bail!("The server can't do that right now");
             }
-            l.job = Some(Job { step: step.to_owned(), progress: None });
-            l.problem = None;
-            l.restart_at = None;
-            self.cancel.store(false, Ordering::Relaxed);
-            Ok(())
-        })?;
-        Ok(Working(self.clone()))
+            Ok(self.occupy(l, step))
+        })
+    }
+
+    /// `begin`, for when the live state is already locked. Don't drop the result
+    /// until it's unlocked.
+    pub(super) fn occupy(self: &Arc<Self>, l: &mut Live, step: &str) -> Working {
+        l.job = Some(Job { step: step.to_owned(), progress: None });
+        l.problem = None;
+        l.restart_at = None;
+        self.cancel.store(false, Ordering::Relaxed);
+        Working(self.clone())
     }
 
     pub fn cancel(&self) {

@@ -330,7 +330,10 @@ impl App {
         dialog("closing").show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new("Saving your worlds").font(semibold(17.0)));
-            let what = match self.manager.live_count() {
+            let live = self.manager.live_count();
+            let backing_up = live == 0 && self.manager.servers.iter().any(|s| s.live(|l| l.job.is_some()));
+            let what = match live {
+                0 if backing_up => "Everything is saved. Making a backup.".to_owned(),
                 0 => "Finishing up.".to_owned(),
                 1 => "1 server is shutting down.".to_owned(),
                 n => format!("{n} servers are shutting down."),
@@ -338,7 +341,8 @@ impl App {
             ui.label(RichText::new(format!("{what} Scamper will close when it's done.")).color(MUTED));
             if since.elapsed() > Duration::from_secs(20) {
                 ui.add_space(8.0);
-                ui.label(RichText::new("This is taking a while. Closing now loses anything not saved yet.").color(MUTED));
+                let cost = if backing_up { "Closing now skips the backup." } else { "Closing now loses anything not saved yet." };
+                ui.label(RichText::new(format!("This is taking a while. {cost}")).color(MUTED));
                 if button(ui, Look::Danger, None, "Close anyway").clicked() {
                     self.manager.servers.iter().for_each(|s| process::kill(s));
                     self.abandon = true;
@@ -414,6 +418,7 @@ impl eframe::App for App {
 
     /// The last chance to save, for when the app ends without its window being closed.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.manager.hurry();
         self.manager.stop_all();
         let deadline = Instant::now() + Duration::from_secs(60);
         // A server that still hasn't stopped is left running, and offered again

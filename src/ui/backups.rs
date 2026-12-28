@@ -141,7 +141,7 @@ impl BackupsPage {
 fn schedule(ui: &mut Ui, server: &Server) -> anyhow::Result<()> {
     let config = server.config();
     let (mut hours, mut keep) = (config.backup_hours, config.backup_keep);
-    setting(ui, "How often", "While the server runs, if anyone has played since the last one.", |ui| {
+    setting(ui, "How often", "Once someone has played, while the server runs or when it stops.", |ui| {
         let shown = HOW_OFTEN.iter().find(|(h, _)| *h == hours);
         let shown = shown.map_or(format!("Every {hours} hours"), |(_, name)| (*name).to_owned());
         let combo = ComboBox::from_id_salt("how often").width(150.0).selected_text(shown);

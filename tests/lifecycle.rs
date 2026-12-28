@@ -199,6 +199,48 @@ fn backs_up_by_itself_once_someone_has_played() {
     wait_for(&server, 10, |s| *s == Status::Stopped);
 }
 
+#[test]
+fn backs_up_a_short_game_when_it_stops() {
+    let home = setup("short");
+    let server = home.ready_server("Short", 41011);
+    let count = || std::fs::read_dir(scamper::core::backup::folder(&server)).map_or(0, |d| d.count());
+    let play = |players: bool| {
+        process::start(home.0.clone(), server.clone());
+        wait_for(&server, 10, |s| *s == Status::Running);
+        if players {
+            process::command(&server, "join Steve");
+            while server.live(|l| l.players.is_empty()) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    };
+    let stop = || {
+        process::stop(&server);
+        wait_for(&server, 10, |s| *s == Status::Stopped);
+    };
+    play(false);
+    stop();
+    assert!(server.live(|l| l.job.is_none()), "nobody played");
+
+    // Restarting is no time for a backup, but doesn't forget that one is needed.
+    play(true);
+    process::restart(&server);
+    wait_for(&server, 10, |s| *s == Status::Starting);
+    assert_eq!(count(), 0);
+    wait_for(&server, 10, |s| *s == Status::Running);
+    stop();
+    // Such a small backup may be done already, but there's never a gap before it.
+    assert!(server.live(|l| l.job.is_some()) || count() == 1);
+    common::wait_for_job(&server, 10);
+    assert_eq!((count(), server.live(|l| l.problem.clone())), (1, None));
+
+    // The next one isn't due for a day.
+    play(true);
+    stop();
+    assert!(server.live(|l| l.job.is_none()));
+    assert_eq!(count(), 1);
+}
+
 /// Something that never gets going would only fail again.
 #[test]
 fn does_not_retry_a_server_that_never_started() {

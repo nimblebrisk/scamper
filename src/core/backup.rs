@@ -92,10 +92,15 @@ pub fn list(server: &Server) -> Vec<Backup> {
 pub fn start(server: &Arc<Server>, kind: Kind) -> Result<()> {
     let suits = |s: &Status| matches!(s, Status::Running | Status::Stopped | Status::Crashed(_));
     let work = server.begin("Backing up", suits)?;
-    let server = server.clone();
     if kind == Kind::Automatic {
         server.update(|l| l.backup_tried = Some(Instant::now()));
     }
+    run(server, kind, work);
+    Ok(())
+}
+
+pub(super) fn run(server: &Arc<Server>, kind: Kind, work: Working) {
+    let server = server.clone();
     std::thread::spawn(move || {
         let result = create(&server, kind, &work);
         let stopped = !matches!(server.status(), Status::Running | Status::Stopped | Status::Crashed(_));
@@ -109,15 +114,10 @@ pub fn start(server: &Arc<Server>, kind: Kind) -> Result<()> {
         alerts::problem(format!("Couldn't back up {}", server.config().name), &why);
         server.update(|l| l.problem = Some(why));
     });
-    Ok(())
 }
 
 /// Is it time for an automatic backup of this running server?
 pub(super) fn is_due(server: &Server) -> bool {
-    let config = server.config();
-    if config.backup_hours == 0 {
-        return false;
-    }
     // If the last try failed, the next few seconds are unlikely to go better.
     const PAUSE: Duration = Duration::from_secs(30 * 60);
     let (free, ready) = server.live(|l| {
@@ -125,14 +125,21 @@ pub(super) fn is_due(server: &Server) -> bool {
         (l.played && l.job.is_none() && rested, l.ready_at)
     });
     let Some(ready) = ready.filter(|_| free) else { return false };
-    match list(server).first() {
-        Some(last) => {
+    // A new server's first backup can wait until there's something worth keeping,
+    // or until it stops.
+    let settled = ready.elapsed() > Duration::from_secs(20 * 60);
+    is_old(server) && (settled || !list(server).is_empty())
+}
+
+/// Whether the schedule calls for another backup, if there's anything new to keep.
+pub(super) fn is_old(server: &Server) -> bool {
+    let hours = server.config().backup_hours;
+    hours > 0
+        && list(server).first().is_none_or(|last| {
             let age = Local::now().signed_duration_since(last.made);
             // A clock that was wrong could put the last one in the future.
-            age.num_minutes() >= i64::from(config.backup_hours) * 60 || age.num_minutes() < -60
-        }
-        None => ready.elapsed() > Duration::from_secs(20 * 60),
-    }
+            age.num_minutes() >= i64::from(hours) * 60 || age.num_minutes() < -60
+        })
 }
 
 /// Files that a server makes again by itself, or that aren't part of it.
