@@ -24,6 +24,8 @@ The finished program is `target/release/scamper` (`scamper.exe` on Windows). It 
 
 The addresses on a server's page work on your computer and your home network. For friends elsewhere, you need to forward the server's port on your router, or use a private network such as Tailscale. Turn on the allowlist before you open a server to the internet.
 
+If friends on your home network can't join a server on a Windows PC, check the firewall. Windows asks whether to allow Java the first time a server starts, and treats some home networks as public. In **Settings > Network & internet**, set your home network to **Private**, and allow Java on private networks. Allowing it on public networks also lets people on places like café Wi-Fi reach your server while it runs.
+
 ## Where things are kept
 
 | System  | Folder |
