@@ -3,6 +3,8 @@ name = "scamper"
 version = "0.1.0"
 edition = "2024"
 description = "Run Minecraft servers on your own computer, without the fuss."
+license = "GPL-3.0-only"
+repository = "https://github.com/nimblebrisk/scamper"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = [

@@ -49,4 +49,8 @@ SCAMPER_JAVA=$PWD/target/debug/examples/fake_server cargo run
 
 `src/core` does the work (downloads, processes, files) and `src/ui` draws it. Neither depends on the other's details. Colours and fonts are in `src/ui/theme.rs`.
 
+## License
+
+Copyright © 2026 nimblebrisk. Scamper is free software under the [GNU General Public License, version 3](LICENSE). You can use, change and share it, but if you share a changed version, you must share its source code under the same license. It comes with no warranty.
+
 The Geist font is included under the [SIL Open Font License](assets/fonts/OFL.txt). Scamper isn't affiliated with Mojang or Microsoft.
