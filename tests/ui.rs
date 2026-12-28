@@ -16,6 +16,9 @@ use scamper::ui::App;
 
 type Window = Harness<'static, App>;
 
+/// The smallest size the window can be made.
+const SMALLEST: [f32; 2] = [880.0, 440.0];
+
 fn open(home: &Home) -> Window {
     open_sized(home, [1080.0, 700.0])
 }
@@ -159,7 +162,7 @@ fn settings_are_saved_and_other_lines_kept() {
 fn a_crash_is_explained() {
     let home = Home::new("ui-crash");
     home.ready_server("Friends", 41121);
-    let mut window = open_sized(&home, [880.0, 540.0]);
+    let mut window = open_sized(&home, SMALLEST);
     click(&mut window, "Start");
     until(&mut window, "running", |app| status(app, "friends") == Status::Running);
     process::command(window.state().manager.get("friends").unwrap(), "crash");
@@ -181,6 +184,50 @@ fn deleting_asks_first() {
     click(&mut window, "Cancel");
     assert!(server.dir.exists());
     assert_eq!(window.state().manager.servers.len(), 1);
+}
+
+#[test]
+fn everything_fits_in_the_smallest_window() {
+    fn assert_fits(window: &Window, labels: &[&str]) {
+        for label in labels {
+            let right = control(window, label).rect().right();
+            assert!(right <= SMALLEST[0], "{label} runs off the edge, to {right}");
+        }
+    }
+
+    let home = Home::new("ui-small");
+    let mut window = open_sized(&home, SMALLEST);
+    window.run_steps(5);
+    assert_fits(&window, &["Name", "Fabric"]);
+    shot(&mut window, "11-small-new-server");
+    control(&window, "Create server").scroll_to_me();
+    window.run_steps(20);
+    assert!(control(&window, "Create server").rect().bottom() <= SMALLEST[1]);
+
+    home.ready_server("Friends", 41161);
+    let mut window = open_sized(&home, SMALLEST);
+    click(&mut window, "Settings");
+    assert_fits(&window, &["Name", "Hardcore", "Memory"]);
+    shot(&mut window, "12-small-settings");
+}
+
+#[test]
+fn small_screens_get_a_maximised_window() {
+    use eframe::egui::{ViewportCommand, ViewportId, vec2};
+
+    let home = Home::new("ui-screen");
+    // A laptop, then a handheld PC with large text.
+    for (screen, expected) in [(vec2(1440.0, 900.0), false), (vec2(1097.0, 617.0), true)] {
+        let mut window = open(&home);
+        window.input_mut().viewports.entry(ViewportId::ROOT).or_default().monitor_size = Some(screen);
+        window.step();
+        let maximised = window
+            .output()
+            .viewport_output
+            .values()
+            .any(|v| v.commands.contains(&ViewportCommand::Maximized(true)));
+        assert_eq!(maximised, expected, "{screen}");
+    }
 }
 
 /// Closing the window with a server running must save it first, then close.

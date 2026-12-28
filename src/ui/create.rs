@@ -47,7 +47,7 @@ impl CreateForm {
         let mut created = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(40, 36)).show(ui, |ui| {
-                ui.set_max_width(600.0);
+                ui.set_max_width(ui.available_width().min(600.0));
                 ui.heading(if first { "Set up your first server" } else { "New server" });
                 let intro = "Scamper downloads everything it needs, including Java.";
                 ui.label(RichText::new(intro).color(MUTED));

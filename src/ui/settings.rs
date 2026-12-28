@@ -141,7 +141,7 @@ impl SettingsPage {
         CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 Frame::new().inner_margin(Margin::symmetric(28, 22)).show(ui, |ui| {
-                    ui.set_max_width(680.0);
+                    ui.set_max_width(ui.available_width().min(680.0));
                     self.fields(ui, server, manager);
                     ui.add_space(26.0);
                     if let Some(a) = self.delete_section(ui, server, status) {

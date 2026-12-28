@@ -3,15 +3,15 @@
 
 use eframe::egui::{self, IconData, ViewportBuilder};
 use scamper::core::paths::Paths;
-use scamper::ui::{App, block_pixels};
+use scamper::ui::{App, WINDOW, block_pixels};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Scamper")
             .with_app_id("scamper")
-            .with_inner_size([1080.0, 700.0])
-            .with_min_inner_size([880.0, 540.0])
+            .with_inner_size(WINDOW)
+            .with_min_inner_size([880.0, 440.0])
             .with_icon(app_icon()),
         ..Default::default()
     };

@@ -25,6 +25,9 @@ enum View {
     Server(Box<ServerPage>),
 }
 
+/// The size Scamper opens at, if the screen has room.
+pub const WINDOW: [f32; 2] = [1080.0, 700.0];
+
 pub struct App {
     pub manager: Manager,
     catalog: Catalog,
@@ -34,6 +37,8 @@ pub struct App {
     /// Set while we wait for servers to save before closing the window.
     closing: Option<Instant>,
     quit: bool,
+    /// Whether the window has been checked against the screen.
+    fitted: bool,
 }
 
 impl App {
@@ -55,12 +60,28 @@ impl App {
             error,
             closing: None,
             quit: false,
+            fitted: false,
         })
     }
 
     /// Supply a version list instead of downloading it.
     pub fn preset_versions(&self, kind: Kind, versions: Vec<Version>) {
         self.catalog.set(kind, Load::Ready(Arc::new(versions)));
+    }
+
+    /// Fill small screens, where part of the usual window would be out of reach.
+    fn fit_to_screen(&mut self, ctx: &Context) {
+        /// Room for a title bar and a taskbar, menu bar or dock.
+        const SURROUNDINGS: f32 = 90.0;
+        if self.fitted {
+            return;
+        }
+        // Not every system says how big the screen is.
+        let Some(screen) = ctx.input(|i| i.viewport().monitor_size) else { return };
+        self.fitted = true;
+        if screen.x < WINDOW[0] || screen.y < WINDOW[1] + SURROUNDINGS {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
     }
 
     fn open(&mut self, id: &str) {
@@ -254,6 +275,7 @@ fn server_row(ui: &mut Ui, server: &Server, selected: bool) -> egui::Response {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.fit_to_screen(ctx);
         self.handle_close(ctx);
     }
 

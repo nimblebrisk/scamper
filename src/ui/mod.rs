@@ -6,5 +6,5 @@ mod settings;
 pub mod theme;
 mod widgets;
 
-pub use app::App;
+pub use app::{App, WINDOW};
 pub use widgets::block_pixels;

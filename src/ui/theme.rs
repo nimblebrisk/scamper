@@ -62,6 +62,8 @@ pub fn apply(ctx: &Context) {
 
         let s = &mut style.spacing;
         s.item_spacing = vec2(8.0, 8.0);
+        // Always hint that there's more to scroll to, not only while the pointer is over it.
+        s.scroll.dormant_handle_opacity = 0.4;
         s.button_padding = vec2(12.0, 7.0);
         s.interact_size.y = 32.0;
         s.menu_margin = Margin::same(6);
