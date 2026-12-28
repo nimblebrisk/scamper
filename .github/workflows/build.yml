@@ -16,7 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, name: linux-x64 }
+          # An older Ubuntu, because Linux programs only run on systems at least as new as this one.
+          - { os: ubuntu-24.04, name: linux-x64 }
           - { os: windows-latest, name: windows-x64 }
           - { os: macos-latest, name: macos-apple-silicon }
     runs-on: ${{ matrix.os }}
@@ -28,6 +29,20 @@ jobs:
       # The interface tests need a graphics card, which these machines don't have.
       - run: cargo test --lib --test lifecycle
       - run: cargo build --release
+
+      - name: Check it runs on older Linux systems
+        if: runner.os == 'Linux'
+        run: |
+          newest=$(objdump -T target/release/scamper | grep -oE 'GLIBC_[0-9.]+' | cut -d_ -f2 | sort -Vu | tail -1)
+          echo "Needs glibc $newest"
+          [ "$(printf '%s\n' "$newest" 2.39 | sort -V | tail -1)" = 2.39 ]
+      - name: Check it needs no extra files on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if grep -aqiE 'vcruntime140|msvcp140' target/release/scamper.exe; then
+            echo "scamper.exe needs the Visual C++ runtime"; exit 1
+          fi
 
       - name: Package for macOS
         if: runner.os == 'macOS'
