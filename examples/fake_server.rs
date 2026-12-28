@@ -1,7 +1,8 @@
 //! Pretends to be a Minecraft server, for testing Scamper without downloading one
 //! or accepting Minecraft's EULA. Point `SCAMPER_JAVA` at the built binary.
 //!
-//! Extra commands: `join NAME`, `leave NAME`, `crash`, `hang`.
+//! Extra commands: `join NAME`, `leave NAME`, `crash`, `hang`. Set `FAKE_SAVE_SECONDS`
+//! to make it stop slowly, as a server with a large world does.
 
 use std::io::BufRead;
 use std::time::Duration;
@@ -25,7 +26,8 @@ fn main() {
             ("stop", _) => {
                 say("INFO", "Stopping the server");
                 say("INFO", "Saving worlds");
-                std::thread::sleep(Duration::from_millis(200));
+                let slow = std::env::var("FAKE_SAVE_SECONDS").ok().and_then(|s| s.parse().ok());
+                std::thread::sleep(slow.map_or(Duration::from_millis(200), Duration::from_secs));
                 return;
             }
             ("join", name) => {

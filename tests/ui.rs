@@ -270,7 +270,27 @@ fn closing_the_window_stops_servers_first() {
     assert_eq!(status(window.state(), "friends"), Status::Stopped);
 }
 
-/// Cmd+Q on a Mac ends the app without closing the window first.
+/// Cmd+Q on a Mac, which should save and close just like the window's own button.
+#[test]
+fn a_request_to_quit_closes_the_window_instead() {
+    use eframe::egui::ViewportCommand;
+
+    let home = Home::new("ui-ask");
+    home.ready_server("Friends", 41181);
+    let mut window = open(&home);
+    let quit = window.state().quit_request(&window.ctx);
+    assert!(!quit(), "nothing is running, so just quit");
+
+    click(&mut window, "Start");
+    until(&mut window, "running", |app| status(app, "friends") == Status::Running);
+    assert!(quit(), "it should wait for the server");
+    window.step();
+    let closing = window.output().viewport_output.values().any(|v| v.commands.contains(&ViewportCommand::Close));
+    assert!(closing, "the window should be asked to close");
+    assert!(!quit(), "asking twice should always work");
+}
+
+/// The safety net, for when the app ends without its window being closed.
 #[test]
 fn quitting_without_closing_the_window_stops_servers_too() {
     use eframe::App as _;

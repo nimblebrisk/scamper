@@ -1,6 +1,7 @@
 //! The window: sidebar, current page, and what happens when it closes.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -48,6 +49,8 @@ pub struct App {
     quit: bool,
     fit: Fit,
     logo: TextureHandle,
+    /// Whether any server is running, for `quit_request`.
+    running: Arc<AtomicBool>,
 }
 
 impl App {
@@ -61,7 +64,7 @@ impl App {
             Some(server) => View::Server(Box::new(ServerPage::new(server.clone()))),
             None => View::Create,
         };
-        Ok(Self {
+        let app = Self {
             create: CreateForm::new(manager.total_memory_mb),
             catalog: Catalog::new(notify),
             manager,
@@ -71,7 +74,25 @@ impl App {
             quit: false,
             fit: Fit::Unchecked,
             logo: load_logo(ctx)?,
-        })
+            running: Arc::default(),
+        };
+        #[cfg(target_os = "macos")]
+        super::macos::before_quit(app.quit_request(ctx));
+        Ok(app)
+    }
+
+    /// What to do when asked to quit without the window being closed. True means
+    /// to wait: servers are running, so the window will save them and then close.
+    /// Asking again quits right away, though `on_exit` still saves.
+    pub fn quit_request(&self, ctx: &Context) -> impl Fn() -> bool + Send + Sync + use<> {
+        let (ctx, running, asked) = (ctx.clone(), self.running.clone(), AtomicBool::new(false));
+        move || {
+            let wait = running.load(Relaxed) && !asked.swap(true, Relaxed);
+            if wait {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            wait
+        }
     }
 
     /// Supply a version list instead of downloading it.
@@ -313,6 +334,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.fit_to_screen(ctx);
         self.handle_close(ctx);
+        self.running.store(self.manager.live_count() > 0, Relaxed);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -324,8 +346,7 @@ impl eframe::App for App {
         }
     }
 
-    /// The last chance to save. On macOS, Quit (Cmd+Q, the Dock, logging out)
-    /// ends the app without asking the window to close first.
+    /// The last chance to save, for when the app ends without its window being closed.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.manager.stop_all();
         let deadline = Instant::now() + Duration::from_secs(60);
