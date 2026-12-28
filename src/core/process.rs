@@ -13,17 +13,20 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, Signal, S
 use super::log::{self, Event, Level, LogLine};
 use super::paths::Paths;
 use super::server::{Server, Status, write_atomic};
-use super::{install, java};
+use super::sharing::{self, Router};
+use super::{alerts, awake, backup, install, java};
 
 const PID_FILE: &str = "scamper.pid";
 
 /// Start the server on a background thread. Problems show up as `Status::Crashed`.
 pub fn start(paths: Paths, server: Arc<Server>) {
     let started = server.update(|l| {
-        if !l.status.can_start() {
+        if !l.status.can_start() || l.job.is_some() {
             return false;
         }
         l.status = Status::Starting;
+        l.problem = None;
+        l.restart_at = None;
         l.log.clear();
         l.players.clear();
         l.memory = 0;
@@ -32,6 +35,7 @@ pub fn start(paths: Paths, server: Arc<Server>) {
         l.stopping_since = None;
         l.kill = false;
         l.restart = false;
+        l.played = false;
         true
     });
     if !started {
@@ -45,7 +49,10 @@ pub fn start(paths: Paths, server: Arc<Server>) {
             return;
         }
         match launch(&paths, &server) {
-            Ok(child) => supervise(&server, child),
+            Ok(child) => {
+                let _awake = awake::guard();
+                supervise(&server, child);
+            }
             Err(e) => server.update(|l| {
                 l.note(format!("{e:#}"));
                 l.status = Status::Crashed(format!("{e:#}"));
@@ -56,10 +63,42 @@ pub fn start(paths: Paths, server: Arc<Server>) {
             l.stopping_since = None;
             restart
         });
-        if restart {
+        if restart || wait_to_retry(&server) {
+            // A backup that was under way needs a moment to notice.
+            while server.live(|l| l.job.is_some()) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             start(paths, server);
         }
     });
+}
+
+/// After a crash, wait a little, then say whether to start again. The person can
+/// call it off by clearing `restart_at`, as does anything else they do meanwhile.
+fn wait_to_retry(server: &Server) -> bool {
+    const WAIT: Duration = Duration::from_secs(10);
+    /// Any more than this in a quarter of an hour, and trying again won't help.
+    const TRIES: usize = 3;
+    if !server.config().restart_after_crash {
+        return false;
+    }
+    let at = Instant::now() + WAIT;
+    let planned = server.update(|l| {
+        l.crashes.retain(|t| t.elapsed() < Duration::from_secs(15 * 60));
+        // Starting with a clean slate matters less than not looping forever.
+        let plan = l.crashed_while_running && l.crashes.len() <= TRIES;
+        if plan {
+            l.restart_at = Some(at);
+        }
+        plan
+    });
+    while planned && server.live(|l| l.restart_at == Some(at)) {
+        if Instant::now() >= at {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
 }
 
 fn launch(paths: &Paths, server: &Arc<Server>) -> Result<Child> {
@@ -74,7 +113,7 @@ fn launch(paths: &Paths, server: &Arc<Server>) -> Result<Child> {
         // Someone cleaned out the Java folder. Quietly fetch it again.
         None => {
             server.update(|l| l.note(format!("Downloading Java {}", config.java)));
-            java::install(paths, config.java, &server.cancel_install, |_, _| {})?
+            java::install(paths, config.java, &server.cancel, |_, _| {})?
         }
     };
 
@@ -130,6 +169,7 @@ fn supervise(server: &Arc<Server>, mut child: Child) {
 
     let mut stats = Stats::new(child.id());
     let mut last_stats: Option<Instant> = None;
+    let mut last_check = Instant::now();
     let exit = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -145,6 +185,12 @@ fn supervise(server: &Arc<Server>, mut child: Child) {
                 server.update(|l| (l.memory, l.cpu) = (memory, cpu));
             }
         }
+        if last_check.elapsed() >= Duration::from_secs(10) {
+            last_check = Instant::now();
+            if backup::is_due(server) {
+                let _ = backup::start(server, backup::Kind::Automatic);
+            }
+        }
         std::thread::sleep(Duration::from_millis(200));
     };
 
@@ -156,7 +202,7 @@ fn supervise(server: &Arc<Server>, mut child: Child) {
     }
     let _ = std::fs::remove_file(server.dir.join(PID_FILE));
 
-    server.update(|l| {
+    let crash = server.update(|l| {
         let clean = exit.is_some_and(|s| s.success());
         let asked = l.status == Status::Stopping;
         let was_ready = l.ready_at.is_some();
@@ -177,12 +223,23 @@ fn supervise(server: &Arc<Server>, mut child: Child) {
         l.memory = 0;
         l.cpu = 0.0;
         l.ready_at = None;
+        l.router = Router::Off;
         l.note("Server stopped");
+        let Status::Crashed(why) = &l.status else {
+            l.crashed_while_running = false;
+            return None;
+        };
+        l.crashed_while_running = was_ready;
+        l.crashes.push(Instant::now());
+        Some(why.clone())
     });
+    if let Some(why) = crash {
+        alerts::problem(format!("{} stopped", server.config().name), &why);
+    }
 }
 
 /// `level` is for lines that don't say how serious they are.
-fn read_output(server: &Server, stream: Box<dyn Read + Send>, mut level: Level) {
+fn read_output(server: &Arc<Server>, stream: Box<dyn Read + Send>, mut level: Level) {
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::new();
     loop {
@@ -197,6 +254,10 @@ fn read_output(server: &Server, stream: Box<dyn Read + Send>, mut level: Level) 
             continue;
         }
         let event = log::event(&line);
+        let ready = event == Some(Event::Ready);
+        if let Some(Event::Joined(name)) = &event {
+            alerts::joined(name, &server.config().name);
+        }
         server.update(|l| {
             l.push(line);
             match event {
@@ -204,11 +265,18 @@ fn read_output(server: &Server, stream: Box<dyn Read + Send>, mut level: Level) 
                     l.status = Status::Running;
                     l.ready_at = Some(Instant::now());
                 }
-                Some(Event::Joined(name)) if !l.players.contains(&name) => l.players.push(name),
+                Some(Event::Joined(name)) if !l.players.contains(&name) => {
+                    l.players.push(name);
+                    l.played = true;
+                }
+                Some(Event::Saved) => l.saves += 1,
                 Some(Event::Left(name)) => l.players.retain(|p| *p != name),
                 _ => {}
             }
         });
+        if ready && server.config().open_router {
+            sharing::open_router(server.clone());
+        }
     }
 }
 
@@ -230,6 +298,15 @@ pub fn command(server: &Server, text: &str) {
         if stopping {
             l.status = Status::Stopping;
             l.stopping_since = Some(Instant::now());
+        }
+    });
+}
+
+/// Like `command`, for things Scamper does itself. Says nothing if it fails.
+pub(super) fn send(server: &Server, text: &str) {
+    server.update(|l| {
+        if let Some(stdin) = l.stdin.as_mut() {
+            let _ = writeln!(stdin, "{text}").and_then(|()| stdin.flush());
         }
     });
 }

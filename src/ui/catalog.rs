@@ -16,12 +16,14 @@ pub enum Load {
 #[derive(Clone)]
 pub struct Catalog {
     loads: Arc<Mutex<HashMap<Kind, Load>>>,
+    /// Newest builds. `None` while we're finding out, or if that failed.
+    builds: Arc<Mutex<HashMap<(Kind, String), Option<String>>>>,
     notify: Notify,
 }
 
 impl Catalog {
     pub fn new(notify: Notify) -> Self {
-        Self { loads: Arc::default(), notify }
+        Self { loads: Arc::default(), builds: Arc::default(), notify }
     }
 
     /// The versions for `kind`, fetching them if this is the first time.
@@ -40,6 +42,28 @@ impl Catalog {
             this.set(kind, load);
         });
         Load::Loading
+    }
+
+    /// The newest build of Paper or Fabric for a Minecraft version, once it's known.
+    pub fn build(&self, kind: Kind, version: &str) -> Option<String> {
+        let key = (kind, version.to_owned());
+        let mut builds = lock(&self.builds);
+        if let Some(build) = builds.get(&key) {
+            return build.clone();
+        }
+        builds.insert(key, None);
+        let (this, version) = (self.clone(), version.to_owned());
+        std::thread::spawn(move || {
+            if let Ok(Some(build)) = catalog::newest_build(kind, &version) {
+                this.set_build(kind, &version, build);
+            }
+        });
+        None
+    }
+
+    pub fn set_build(&self, kind: Kind, version: &str, build: String) {
+        lock(&self.builds).insert((kind, version.to_owned()), Some(build));
+        (self.notify)();
     }
 
     pub fn set(&self, kind: Kind, load: Load) {

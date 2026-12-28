@@ -1,15 +1,25 @@
 //! The "New server" page.
 
+use std::path::PathBuf;
+
 use eframe::egui::{
     self, ComboBox, CursorIcon, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit,
     Ui, WidgetInfo, Role, pos2, vec2,
 };
 
 use super::catalog::{Catalog, Load};
+use super::task::{Task, choose, finish};
 use super::theme::*;
 use super::widgets::*;
 use crate::core::catalog::{Kind, Stability, Version};
 use crate::core::manager::NewServer;
+use crate::core::world::{self, World};
+
+/// A world to start from, instead of a new one.
+struct Import {
+    path: PathBuf,
+    world: Result<World, String>,
+}
 
 pub struct CreateForm {
     name: String,
@@ -19,6 +29,9 @@ pub struct CreateForm {
     snapshots: bool,
     memory_gb: f32,
     eula: bool,
+    seed: String,
+    import: Option<Import>,
+    choosing: Option<Task<Option<PathBuf>>>,
     pub error: Option<String>,
 }
 
@@ -32,6 +45,9 @@ impl CreateForm {
             snapshots: false,
             memory_gb: (half.min(4.0) * 2.0).floor().max(2.0) / 2.0,
             eula: false,
+            seed: String::new(),
+            import: None,
+            choosing: None,
             error: None,
         }
     }
@@ -86,6 +102,10 @@ impl CreateForm {
         let version = self.version_picker(ui, catalog);
         ui.add_space(14.0);
 
+        ui.label(RichText::new("World").font(medium(14.0)));
+        self.world_picker(ui, catalog, version.as_deref());
+        ui.add_space(14.0);
+
         ui.label(RichText::new("Memory").font(medium(14.0)));
         let total_gb = total_mb as f32 / 1024.0;
         ui.scope(|ui| {
@@ -116,6 +136,8 @@ impl CreateForm {
             Some("Give your server a name first")
         } else if version.is_none() {
             Some("Choose a version first")
+        } else if self.import.as_ref().is_some_and(|i| i.world.is_err()) {
+            Some("Choose a different world first")
         } else if !self.eula {
             Some("Mojang requires you to accept the EULA first")
         } else {
@@ -141,7 +163,66 @@ impl CreateForm {
             version: version?,
             memory_mb: (self.memory_gb * 1024.0) as u32,
             eula_accepted: self.eula,
+            seed: self.seed.trim().to_owned(),
+            world: self.import.as_ref().map(|i| i.path.clone()),
         })
+    }
+
+    fn world_picker(&mut self, ui: &mut Ui, catalog: &Catalog, version: Option<&str>) {
+        if let Some(Some(path)) = finish(&mut self.choosing) {
+            let world = world::inspect(&path).map_err(|e| format!("{e:#}"));
+            self.import = Some(Import { path, world });
+        }
+        let Some(import) = &self.import else {
+            let seed = TextEdit::singleline(&mut self.seed)
+                .hint_text(RichText::new("Seed (leave empty for a random world)").color(FAINT))
+                .margin(egui::Margin::symmetric(12, 9))
+                .desired_width(f32::INFINITY);
+            ui.add(seed).widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Seed"));
+            ui.horizontal(|ui| {
+                hint(ui, "Or use one you have:");
+                if button(ui, Look::Secondary, Some(Icon::Folder), "World folder").clicked() {
+                    let saves = saves_folder();
+                    self.choosing = Some(choose(ui.ctx(), move |d| {
+                        let d = d.set_title("Choose a world's folder");
+                        match saves {
+                            Some(saves) => d.set_directory(saves),
+                            None => d,
+                        }
+                        .pick_folder()
+                    }));
+                }
+                if button(ui, Look::Secondary, None, "Zip file").clicked() {
+                    self.choosing = Some(choose(ui.ctx(), |d| {
+                        d.set_title("Choose a zip file with a world in it").add_filter("Zip files", &["zip"]).pick_file()
+                    }));
+                }
+            });
+            return;
+        };
+
+        match &import.world {
+            Ok(world) => {
+                let from = world.version.as_ref().map(|v| format!(", last played in Minecraft {v}")).unwrap_or_default();
+                ui.label(format!("{}{from}", world.name));
+                hint(ui, "Scamper makes a copy. Your original stays as it is.");
+                // Only when we know both, as opening it in an older version ruins it.
+                let place = |id: &str| match catalog.get(Kind::Vanilla) {
+                    Load::Ready(all) => all.iter().position(|v| v.id == id),
+                    _ => None,
+                };
+                if let (Some(theirs), Some(ours)) = (world.version.as_deref(), version)
+                    && let (Some(theirs), Some(ours)) = (place(theirs), place(ours))
+                    && theirs < ours
+                {
+                    ui.label(RichText::new("That's newer than the version you chose. Opening it there could damage the copy, so choose a newer version.").small().color(AMBER));
+                }
+            }
+            Err(why) => notice(ui, RED, why),
+        }
+        if button(ui, Look::Quiet, None, "Use a new world instead").clicked() {
+            self.import = None;
+        }
     }
 
     fn version_picker(&mut self, ui: &mut Ui, catalog: &Catalog) -> Option<String> {
@@ -208,6 +289,19 @@ impl CreateForm {
         }
         Some(current.id)
     }
+}
+
+/// Where Minecraft keeps single-player worlds.
+fn saves_folder() -> Option<PathBuf> {
+    let dirs = directories::BaseDirs::new()?;
+    let game = if cfg!(target_os = "macos") {
+        dirs.data_dir().join("minecraft")
+    } else if cfg!(windows) {
+        dirs.data_dir().join(".minecraft")
+    } else {
+        dirs.home_dir().join(".minecraft")
+    };
+    Some(game.join("saves")).filter(|p| p.is_dir())
 }
 
 fn version_label(version: &Version, recommended: Option<&Version>) -> String {

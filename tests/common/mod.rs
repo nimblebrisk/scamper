@@ -26,6 +26,9 @@ impl Home {
         let root = std::env::temp_dir().join(format!("scamper-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("servers")).unwrap();
+        // Tests shouldn't go online or bother whoever is running them.
+        let quiet = r#"{"keep_awake":false,"notify_joins":false,"notify_problems":false,"check_updates":false}"#;
+        std::fs::write(root.join("settings.json"), quiet).unwrap();
         Self(Paths { root })
     }
 
@@ -42,14 +45,11 @@ impl Home {
         )
         .unwrap();
         let config = Config {
-            name: name.into(),
-            kind: Kind::Paper,
-            version: "26.4".into(),
-            memory_mb: 4096,
             eula_accepted: true,
             installed: true,
             java: 25,
-            jvm_args: vec![],
+            build: Some("12".into()),
+            ..Config::new(name, Kind::Paper, "26.3", 4096)
         };
         let server = Arc::new(Server::new(dir, config, Arc::new(|| {})));
         server.update_config(|_| {}).unwrap();
@@ -60,6 +60,15 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0.root);
+    }
+}
+
+/// Wait for whatever is being done to the server's files.
+pub fn wait_for_job(server: &Server, seconds: u64) {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while let Some(job) = server.live(|l| l.job.clone()) {
+        assert!(Instant::now() < deadline, "timed out: {job:?}");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

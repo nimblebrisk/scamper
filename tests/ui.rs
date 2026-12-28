@@ -35,6 +35,7 @@ fn open_sized(home: &Home, size: [f32; 2]) -> Window {
                 version("1.21.11", Stability::Stable),
             ],
         );
+        app.preset_build(Kind::Paper, "26.3", "278");
         app
     });
     window.run_steps(5);
@@ -70,6 +71,10 @@ fn until(window: &mut Window, what: &str, done: impl Fn(&App) -> bool) {
         std::thread::sleep(Duration::from_millis(20));
     }
     window.run_steps(5);
+}
+
+fn server_in(window: &Window) -> std::sync::Arc<scamper::core::server::Server> {
+    window.state().manager.servers[0].clone()
 }
 
 fn status(app: &App, id: &str) -> Status {
@@ -144,6 +149,8 @@ fn settings_are_saved_and_other_lines_kept() {
 
     let mut window = open(&home);
     click(&mut window, "Settings");
+    control(&window, "Player combat").scroll_to_me();
+    window.run_steps(20);
     click(&mut window, "Player combat");
     window.get_by_label("You have unsaved changes");
     shot(&mut window, "6-settings");
@@ -206,6 +213,16 @@ fn everything_fits_in_the_smallest_window() {
     click(&mut window, "Settings");
     assert_fits(&window, &["Name", "Hardcore", "Memory"]);
     shot(&mut window, "12-small-settings");
+    for tab in ["Players", "Backups"] {
+        click(&mut window, tab);
+        shot(&mut window, &format!("22-small-{}", tab.to_lowercase()));
+    }
+    assert_fits(&window, &["How often", "Back up now", "Settings"]);
+    click(&mut window, "Console");
+    click(&mut window, "Invite friends");
+    shot(&mut window, "23-small-invite");
+    let done = control(&window, "Done").rect();
+    assert!(done.bottom() <= SMALLEST[1], "{done:?}");
 }
 
 #[test]
@@ -290,6 +307,8 @@ fn a_request_to_quit_closes_the_window_instead() {
     let closing = window.output().viewport_output.values().any(|v| v.commands.contains(&ViewportCommand::Close));
     assert!(closing, "the window should be asked to close");
     assert!(!quit(), "asking twice should always work");
+    process::stop(&server_in(&window));
+    until(&mut window, "stopped", |app| status(app, "friends") == Status::Stopped);
 }
 
 /// The safety net, for when the app ends without its window being closed.
@@ -305,6 +324,126 @@ fn quitting_without_closing_the_window_stops_servers_too() {
     window.state_mut().on_exit(None);
     assert_eq!(status(window.state(), "friends"), Status::Stopped);
     assert!(!server.dir.join("scamper.pid").exists());
+}
+
+#[test]
+fn backs_up_and_restores() {
+    let home = Home::new("ui-backup");
+    let server = home.ready_server("Friends", 41191);
+    let house = server.dir.join("world/house.dat");
+    std::fs::create_dir_all(house.parent().unwrap()).unwrap();
+    std::fs::write(&house, "standing").unwrap();
+    let mut window = open(&home);
+    click(&mut window, "Backups");
+    window.get_by_label("None yet.");
+    click(&mut window, "Back up now");
+    let made = |app: &App, n| app.manager.servers[0].live(|l| l.job.is_none() && l.backups_changed >= n);
+    until(&mut window, "the backup", |app| made(app, 1));
+    shot(&mut window, "13-backups");
+
+    std::fs::write(&house, "burnt").unwrap();
+    click(&mut window, "Restore");
+    shot(&mut window, "14-restore");
+    click(&mut window, "Restore backup");
+    until(&mut window, "the restore", |app| made(app, 2) && status(app, "friends") == Status::Stopped);
+    assert_eq!(std::fs::read_to_string(&house).unwrap(), "standing");
+    window.get_by_label_contains("Before restoring another");
+
+    // A failure stays on screen until it's been read.
+    scamper::core::backup::restore(&server_in(&window), home.0.settings()).unwrap();
+    until(&mut window, "the failure", |app| app.manager.servers[0].live(|l| l.problem.is_some()));
+    window.get_by_label_contains("nothing has changed");
+    shot(&mut window, "24-problem");
+    click(&mut window, "Dismiss");
+    assert!(window.query_by_label_contains("nothing has changed").is_none());
+}
+
+#[test]
+fn unbans_and_removes_players() {
+    let home = Home::new("ui-players");
+    let server = home.ready_server("Friends", 41192);
+    let player = |name: &str| format!(r#"{{"uuid":"{name}","name":"{name}","reason":"Stole a cat"}}"#);
+    std::fs::write(server.dir.join("banned-players.json"), format!("[{}]", player("Griefer"))).unwrap();
+    let allowed = [player("Steve"), player("Alex")].join(",").replace(r#","reason":"Stole a cat""#, "");
+    std::fs::write(server.dir.join("whitelist.json"), format!("[{allowed}]")).unwrap();
+    let mut window = open(&home);
+    click(&mut window, "Players");
+    click(&mut window, "Only let these players join");
+    shot(&mut window, "15-players");
+    click(&mut window, "Unban Griefer");
+    click(&mut window, "Remove Steve");
+    window.get_by_label("Nobody is banned.");
+    let read = |file: &str| std::fs::read_to_string(server.dir.join(file)).unwrap();
+    assert!(!read("banned-players.json").contains("Griefer"));
+    assert!(read("whitelist.json").contains("Alex") && !read("whitelist.json").contains("Steve"));
+    assert!(read("server.properties").contains("white-list=true"));
+}
+
+#[test]
+fn offers_updates_when_asked() {
+    let home = Home::new("ui-update");
+    home.ready_server("Friends", 41193);
+    let mut window = open(&home);
+    click(&mut window, "Settings");
+    assert!(window.query_by_label("Choose an update").is_none());
+    click(&mut window, "Check for updates");
+    shot(&mut window, "16-settings-update");
+    click(&mut window, "Choose an update");
+    // Not the beta, which is there to choose but shouldn't be suggested.
+    window.get_by_label_contains("Brings the latest fixes to Paper");
+    shot(&mut window, "17-update");
+    click(&mut window, "Cancel");
+    assert!(window.query_by_label("Back up and update").is_none());
+}
+
+#[test]
+fn inviting_friends_warns_about_the_allowlist() {
+    let home = Home::new("ui-share");
+    home.ready_server("Friends", 41194);
+    let mut window = open(&home);
+    click(&mut window, "Invite friends");
+    shot(&mut window, "18-invite");
+    // Not without being sure.
+    click(&mut window, "Open your router");
+    let open_router = |w: &Window| w.state().manager.servers[0].config().open_router;
+    assert!(!open_router(&window));
+    window.get_by_label("Open it anyway");
+    shot(&mut window, "19-invite-sure");
+    click(&mut window, "Turn on the allowlist");
+    click(&mut window, "Open your router");
+    assert!(open_router(&window));
+    click(&mut window, "Done");
+    assert!(window.query_by_label("Done").is_none());
+}
+
+#[test]
+fn searches_the_console() {
+    let home = Home::new("ui-find");
+    home.ready_server("Friends", 41195);
+    let mut window = open(&home);
+    click(&mut window, "Start");
+    until(&mut window, "running", |app| status(app, "friends") == Status::Running);
+    click(&mut window, "Search the console");
+    window.get_by_label("Search the console for").type_text("SURVIVAL");
+    window.run_steps(5);
+    window.get_by_label_contains("Default game type");
+    assert!(window.query_by_label_contains("Loading properties").is_none());
+    shot(&mut window, "20-find");
+    click(&mut window, "Stop searching");
+    window.get_by_label_contains("Loading properties");
+    process::stop(&server_in(&window));
+    until(&mut window, "stopped", |app| status(app, "friends") == Status::Stopped);
+}
+
+#[test]
+fn preferences_are_remembered() {
+    let home = Home::new("ui-prefs");
+    let mut window = open(&home);
+    click(&mut window, "Preferences");
+    shot(&mut window, "21-preferences");
+    click(&mut window, "Tell me about problems");
+    let saved = std::fs::read_to_string(home.0.settings()).unwrap();
+    assert!(saved.contains(r#""notify_problems": true"#), "{saved}");
 }
 
 /// Needs the internet: `cargo test --test ui -- --ignored`
@@ -325,7 +464,7 @@ fn shows_setup_progress() {
     let mut window = open(&home);
     click(&mut window, "Set up");
     until(&mut window, "progress", |app| {
-        matches!(status(app, "friends"), Status::Installing { progress: Some(p), .. } if p > 0.3)
+        app.manager.get("friends").unwrap().live(|l| l.job.as_ref().and_then(|j| j.progress).is_some_and(|p| p > 0.3))
     });
     shot(&mut window, "10-setup");
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -334,4 +473,38 @@ fn shows_setup_progress() {
         std::thread::sleep(Duration::from_millis(50));
         window.step();
     }
+}
+
+/// Needs the internet too.
+#[test]
+#[ignore]
+fn shows_plugins_to_install() {
+    let home = Home::new("ui-plugins");
+    let server = home.ready_server("Friends", 41196);
+    let mut window = open(&home);
+    // Descriptions use characters that only the real app's fonts have.
+    window.ctx.set_missing_glyph_policy(eframe::egui::MissingGlyphPolicy::Tofu);
+    window.get_by_role_and_label(Role::Tab, "Plugins").click();
+    window.run_steps(5);
+    window.get_by_label("Nothing yet. Find something below, or put files in the folder yourself.");
+    window.get_by_label("Search").focus();
+    window.run_steps(2);
+    window.get_by_label("Search").type_text("chunky");
+    let wait = |window: &mut Window, label: &str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while window.query_all_by_label(label).next().is_none() {
+            assert!(Instant::now() < deadline, "timed out waiting for {label}");
+            std::thread::sleep(Duration::from_millis(50));
+            window.step();
+        }
+        window.run_steps(5);
+    };
+    wait(&mut window, "Install Chunky Border");
+    click(&mut window, "Install Chunky");
+    wait(&mut window, "Use Chunky");
+    shot(&mut window, "25-plugins");
+    click(&mut window, "Use Chunky");
+    wait(&mut window, "Use Chunky");
+    let names: Vec<_> = std::fs::read_dir(server.dir.join("plugins")).unwrap().map(|f| f.unwrap().file_name()).collect();
+    assert!(names.len() == 1 && names[0].to_string_lossy().ends_with(".jar.disabled"), "{names:?}");
 }

@@ -25,6 +25,11 @@ impl Paths {
         self.root.join("servers")
     }
 
+    /// Preferences for Scamper itself.
+    pub fn settings(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
+
     pub fn runtimes(&self) -> PathBuf {
         self.root.join("java")
     }

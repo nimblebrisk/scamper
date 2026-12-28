@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, bail};
 
@@ -11,7 +10,7 @@ use super::catalog::Kind;
 use super::paths::Paths;
 use super::properties::Properties;
 use super::server::{CONFIG_FILE, Config, Server, Status};
-use super::{Notify, install, process};
+use super::{Notify, backup, install, process};
 
 pub struct Manager {
     pub paths: Paths,
@@ -28,6 +27,10 @@ pub struct NewServer {
     pub version: String,
     pub memory_mb: u32,
     pub eula_accepted: bool,
+    /// For a new world. Empty means a random one.
+    pub seed: String,
+    /// A folder or zip file with a world to use instead.
+    pub world: Option<PathBuf>,
 }
 
 impl Manager {
@@ -44,6 +47,9 @@ impl Manager {
         let mut servers = Vec::new();
         let mut problems = Vec::new();
         for dir in dirs {
+            if let Err(e) = backup::recover(&dir) {
+                problems.push(format!("{}: {e:#}", dir.display()));
+            }
             match Server::load(dir, notify.clone()) {
                 Ok(server) => {
                     if let Some(pid) = process::find_leftover(&server) {
@@ -76,17 +82,15 @@ impl Manager {
         let mut properties = Properties::default();
         properties.set("motd", name);
         properties.set("server-port", port.to_string());
+        if !new.seed.trim().is_empty() && new.world.is_none() {
+            properties.set("level-seed", new.seed.trim());
+        }
         properties.save(&dir.join("server.properties"))?;
 
         let config = Config {
-            name: name.to_owned(),
-            kind: new.kind,
-            version: new.version,
-            memory_mb: new.memory_mb,
             eula_accepted: new.eula_accepted,
-            installed: false,
-            java: 0,
-            jvm_args: Vec::new(),
+            import_world: new.world,
+            ..Config::new(name, new.kind, new.version, new.memory_mb)
         };
         let server = Arc::new(Server::new(dir, config, self.notify.clone()));
         server.update_config(|_| {})?;
@@ -101,20 +105,18 @@ impl Manager {
     }
 
     pub fn install(&self, server: &Arc<Server>) {
-        if matches!(server.status(), Status::NotInstalled(_)) {
-            install::spawn(self.paths.clone(), server.clone());
-        }
+        install::spawn(self.paths.clone(), server.clone());
     }
 
-    pub fn cancel_install(&self, server: &Server) {
-        server.cancel_install.store(true, Ordering::Relaxed);
+    pub fn update(&self, server: &Arc<Server>, version: String) -> Result<()> {
+        install::update(self.paths.clone(), server.clone(), version)
     }
 
     pub fn start(&self, server: &Arc<Server>) {
         process::start(self.paths.clone(), server.clone());
     }
 
-    /// Move a server and its worlds to the system's trash.
+    /// Move a server, its worlds and its backups to the system's trash.
     pub fn delete(&mut self, id: &str) -> Result<()> {
         let server = self.get(id).context("That server no longer exists")?;
         if !matches!(
@@ -123,22 +125,31 @@ impl Manager {
         ) {
             bail!("Stop the server before deleting it");
         }
+        if let Some(job) = server.live(|l| l.job.clone()) {
+            bail!("The server is busy: {}", job.step);
+        }
+        server.cancel_restart();
         trash::delete(&server.dir).context("Couldn't move the server to the trash")?;
         self.servers.retain(|s| s.id != id);
         Ok(())
     }
 
-    /// Ask every running server to save and stop, and drop unfinished downloads.
+    /// Ask every running server to save and stop, and drop unfinished jobs.
     pub fn stop_all(&self) {
         for server in &self.servers {
-            server.update(|l| l.restart = false);
-            self.cancel_install(server);
+            server.update(|l| (l.restart, l.restart_at) = (false, None));
+            server.cancel();
             process::stop(server);
         }
     }
 
     pub fn live_count(&self) -> usize {
         self.servers.iter().filter(|s| s.live(|l| l.status.is_live())).count()
+    }
+
+    /// Servers that quitting now would interrupt, including ones being backed up.
+    pub fn busy_count(&self) -> usize {
+        self.servers.iter().filter(|s| s.is_busy()).count()
     }
 
     fn unused_port(&self) -> u16 {

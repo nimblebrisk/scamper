@@ -28,7 +28,7 @@ jobs:
       # The lifecycle tests drive this stand-in for a real Minecraft server.
       - run: cargo build --example fake_server
       # The interface tests need a graphics card, which these machines don't have.
-      - run: cargo test --lib --test lifecycle
+      - run: cargo test --lib --test lifecycle --test files
       - run: cargo build --release
         if: runner.os != 'macOS'
       - name: Build one program for Apple silicon and Intel Macs

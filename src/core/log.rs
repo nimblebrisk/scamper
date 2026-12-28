@@ -24,6 +24,8 @@ pub enum Event {
     Ready,
     Joined(String),
     Left(String),
+    /// Everything is safely on disk.
+    Saved,
 }
 
 /// Handles both `[12:34:56] [Server thread/INFO]: msg` (vanilla, Fabric) and
@@ -69,6 +71,10 @@ pub fn event(line: &LogLine) -> Option<Event> {
     let text = line.text.as_str();
     if text.starts_with("Done (") && text.contains("For help") {
         return Some(Event::Ready);
+    }
+    // The second is from before 1.13.
+    if text == "Saved the game" || text == "Saved the world" {
+        return Some(Event::Saved);
     }
     if let Some(name) = text.strip_suffix(" joined the game") {
         // `Bob (formerly known as Rob) joined the game`

@@ -4,16 +4,17 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ChildStdin;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::catalog::Kind;
 use super::log::{Level, LogLine};
 use super::properties::Properties;
+use super::sharing::Router;
 use super::{Notify, lock};
 
 pub const CONFIG_FILE: &str = "scamper.json";
@@ -35,13 +36,63 @@ pub struct Config {
     pub java: u32,
     #[serde(default)]
     pub jvm_args: Vec<String>,
+    /// Which release of Paper or Fabric is installed, if known.
+    #[serde(default)]
+    pub build: Option<String>,
+    /// How often to back up by itself while people play. 0 means never.
+    #[serde(default = "daily")]
+    pub backup_hours: u32,
+    /// How many automatic backups to keep.
+    #[serde(default = "five")]
+    pub backup_keep: u32,
+    #[serde(default)]
+    pub restart_after_crash: bool,
+    /// Ask the router to let friends in from the internet.
+    #[serde(default)]
+    pub open_router: bool,
+    /// Where friends elsewhere can join, if the person got an address from a service.
+    #[serde(default)]
+    pub public_address: String,
+    /// A world to copy in during setup.
+    #[serde(default)]
+    pub import_world: Option<PathBuf>,
+}
+
+fn daily() -> u32 {
+    24
+}
+fn five() -> u32 {
+    5
+}
+
+impl Config {
+    pub fn new(name: impl Into<String>, kind: Kind, version: impl Into<String>, memory_mb: u32) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            version: version.into(),
+            memory_mb,
+            eula_accepted: false,
+            installed: false,
+            java: 0,
+            jvm_args: Vec::new(),
+            build: None,
+            backup_hours: daily(),
+            backup_keep: five(),
+            restart_after_crash: false,
+            open_router: false,
+            public_address: String::new(),
+            import_world: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     /// Setup hasn't finished; holds the reason if it failed.
     NotInstalled(Option<String>),
-    Installing { step: String, progress: Option<f32> },
+    /// Its files are being replaced: first setup, an update or a restore. The job says how far.
+    Installing,
     Stopped,
     Starting,
     Running,
@@ -62,8 +113,34 @@ impl Status {
     }
 }
 
+/// Something slow being done to a server's files.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Job {
+    pub step: String,
+    pub progress: Option<f32>,
+}
+
 pub struct Live {
     pub status: Status,
+    /// While this is set, nothing else may start.
+    pub job: Option<Job>,
+    /// Why the last job failed, until the person has seen it.
+    pub problem: Option<String>,
+    pub router: Router,
+    /// When it will start again by itself after a crash.
+    pub restart_at: Option<Instant>,
+    /// Goes up when backups are added or removed.
+    pub backups_changed: u64,
+    /// Someone has played since the last backup.
+    pub(super) played: bool,
+    /// When an automatic backup was last attempted.
+    pub(super) backup_tried: Option<Instant>,
+    /// How many times the server has said it finished saving.
+    pub(super) saves: u64,
+    /// Times of recent crashes.
+    pub(super) crashes: Vec<Instant>,
+    /// The last one was after it was ready, so it isn't simply set up wrong.
+    pub(super) crashed_while_running: bool,
     pub log: VecDeque<LogLine>,
     pub players: Vec<String>,
     pub memory: u64,
@@ -83,7 +160,8 @@ pub struct Server {
     pub dir: PathBuf,
     config: Mutex<Config>,
     live: Mutex<Live>,
-    pub(super) cancel_install: AtomicBool,
+    /// Tells the current job to give up.
+    pub(super) cancel: AtomicBool,
     notify: Notify,
 }
 
@@ -97,6 +175,16 @@ impl Server {
             config: Mutex::new(config),
             live: Mutex::new(Live {
                 status,
+                job: None,
+                problem: None,
+                router: Router::Off,
+                restart_at: None,
+                backups_changed: 0,
+                played: false,
+                backup_tried: None,
+                saves: 0,
+                crashes: Vec::new(),
+                crashed_while_running: false,
                 log: VecDeque::new(),
                 players: Vec::new(),
                 memory: 0,
@@ -107,7 +195,7 @@ impl Server {
                 kill: false,
                 restart: false,
             }),
-            cancel_install: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
             notify,
         }
     }
@@ -144,6 +232,42 @@ impl Server {
         result
     }
 
+    /// Claim the server for a job. Fails if there already is one, or if the status
+    /// doesn't suit it.
+    pub(super) fn begin(self: &Arc<Self>, step: &str, suits: impl FnOnce(&Status) -> bool) -> Result<Working> {
+        self.update(|l| {
+            if let Some(job) = &l.job {
+                bail!("The server is busy: {}", job.step);
+            }
+            if !suits(&l.status) {
+                bail!("The server can't do that right now");
+            }
+            l.job = Some(Job { step: step.to_owned(), progress: None });
+            l.problem = None;
+            l.restart_at = None;
+            self.cancel.store(false, Ordering::Relaxed);
+            Ok(())
+        })?;
+        Ok(Working(self.clone()))
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn dismiss_problem(&self) {
+        self.update(|l| l.problem = None);
+    }
+
+    pub fn cancel_restart(&self) {
+        self.update(|l| l.restart_at = None);
+    }
+
+    /// Whether quitting now would interrupt something.
+    pub fn is_busy(&self) -> bool {
+        self.live(|l| l.status.is_live() || l.job.is_some() || matches!(l.router, Router::Working | Router::Open(_)))
+    }
+
     pub fn status(&self) -> Status {
         self.live(|l| l.status.clone())
     }
@@ -161,6 +285,43 @@ impl Server {
             .ok()
             .and_then(|p| p.get("server-port")?.trim().parse().ok())
             .unwrap_or(25565)
+    }
+}
+
+/// A job in progress. The server is free again once this is dropped.
+pub(super) struct Working(Arc<Server>);
+
+impl Working {
+    pub fn step(&self, name: &str) {
+        self.set(name, None);
+    }
+
+    fn set(&self, name: &str, progress: Option<f32>) {
+        self.0.update(|l| l.job = Some(Job { step: name.to_owned(), progress }));
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.0.cancel.load(Ordering::Relaxed)
+    }
+
+    /// For passing to whatever does the work. Redraws only when the bar would
+    /// visibly move, not on every packet.
+    pub fn report(&self, name: String) -> impl FnMut(u64, Option<u64>) {
+        let mut shown = -1.0f32;
+        move |done, total| {
+            let progress = total.filter(|t| *t > 0).map(|t| (done as f64 / t as f64).min(1.0) as f32);
+            let now = progress.unwrap_or(0.0);
+            if now - shown >= 0.005 || (now >= 1.0 && shown < 1.0) {
+                shown = now;
+                self.set(&name, progress);
+            }
+        }
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        self.0.update(|l| l.job = None);
     }
 }
 

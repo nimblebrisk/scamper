@@ -147,3 +147,64 @@ fn leaves_other_programs_alone() {
     assert_eq!(manager.servers[0].status(), Status::Stopped);
     assert!(!server.dir.join("scamper.pid").exists());
 }
+
+#[test]
+fn starts_again_after_a_crash_if_asked_to() {
+    let home = setup("again");
+    let server = home.ready_server("Again", 41009);
+    server.update_config(|c| c.restart_after_crash = true).unwrap();
+    process::start(home.0.clone(), server.clone());
+    wait_for(&server, 10, |s| *s == Status::Running);
+
+    // Called off the first time.
+    process::command(&server, "crash");
+    wait_for(&server, 10, |s| matches!(s, Status::Crashed(_)));
+    while server.live(|l| l.restart_at).is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    server.cancel_restart();
+    process::start(home.0.clone(), server.clone());
+    wait_for(&server, 10, |s| *s == Status::Running);
+
+    process::command(&server, "crash");
+    wait_for(&server, 10, |s| matches!(s, Status::Crashed(_)));
+    wait_for(&server, 20, |s| *s == Status::Running);
+    process::stop(&server);
+    wait_for(&server, 10, |s| *s == Status::Stopped);
+    assert_eq!(server.live(|l| l.restart_at), None, "stopping it isn't a crash");
+}
+
+#[test]
+fn backs_up_by_itself_once_someone_has_played() {
+    let home = setup("schedule");
+    let server = home.ready_server("Schedule", 41010);
+    let backups = scamper::core::backup::folder(&server);
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::write(backups.join("2026-01-01 10.00.00 automatic.zip"), "").unwrap();
+    let count = || std::fs::read_dir(&backups).unwrap().count();
+    process::start(home.0.clone(), server.clone());
+    wait_for(&server, 10, |s| *s == Status::Running);
+    std::thread::sleep(std::time::Duration::from_secs(11));
+    assert_eq!(count(), 1, "nobody has played, so nothing has changed");
+    process::command(&server, "join Steve");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while count() < 2 || server.live(|l| l.job.is_some()) {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    process::stop(&server);
+    wait_for(&server, 10, |s| *s == Status::Stopped);
+}
+
+/// Something that never gets going would only fail again.
+#[test]
+fn does_not_retry_a_server_that_never_started() {
+    let home = setup("hopeless");
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = home.ready_server("Hopeless", taken.local_addr().unwrap().port());
+    server.update_config(|c| c.restart_after_crash = true).unwrap();
+    process::start(home.0.clone(), server.clone());
+    wait_for(&server, 10, |s| matches!(s, Status::Crashed(_)));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(server.live(|l| l.restart_at), None);
+}

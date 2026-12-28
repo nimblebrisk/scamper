@@ -76,6 +76,8 @@ pub struct Version {
 #[derive(Clone, Debug)]
 pub struct Download {
     pub url: String,
+    /// Which release of Paper or Fabric this is, for the same Minecraft version.
+    pub build: Option<String>,
     pub checksum: Option<Checksum>,
     pub java: u32,
     pub log4j: Log4j,
@@ -113,7 +115,7 @@ fn manifest() -> Result<Arc<Manifest>> {
     if let Some(manifest) = lock(&CACHE).clone() {
         return Ok(manifest);
     }
-    let manifest: Arc<Manifest> = Arc::new(net::get_json(MANIFEST)?);
+    let manifest: Arc<Manifest> = Arc::new(net::get_json(MANIFEST, &[])?);
     *lock(&CACHE) = Some(manifest.clone());
     Ok(manifest)
 }
@@ -137,7 +139,7 @@ pub fn versions(kind: Kind) -> Result<Vec<Version>> {
             struct Game {
                 version: String,
             }
-            let games: Vec<Game> = net::get_json(&format!("{FABRIC}/game"))?;
+            let games: Vec<Game> = net::get_json(&format!("{FABRIC}/game"), &[])?;
             let known: HashSet<String> = games.into_iter().map(|g| g.version).collect();
             Ok(offered.filter(|v| known.contains(&v.id)).collect())
         }
@@ -146,7 +148,7 @@ pub fn versions(kind: Kind) -> Result<Vec<Version>> {
             struct Project {
                 versions: std::collections::HashMap<String, Vec<String>>,
             }
-            let project: Project = net::get_json(PAPER)?;
+            let project: Project = net::get_json(PAPER, &[])?;
             let known: HashSet<String> = project.versions.into_values().flatten().collect();
             let mut versions: Vec<Version> = offered
                 .filter(|v| v.stability == Stability::Stable && known.contains(&v.id))
@@ -166,6 +168,7 @@ pub fn versions(kind: Kind) -> Result<Vec<Version>> {
 
 #[derive(Deserialize)]
 struct PaperBuild {
+    id: u32,
     channel: String,
     downloads: std::collections::HashMap<String, PaperFile>,
 }
@@ -179,9 +182,38 @@ struct PaperChecksums {
     sha256: String,
 }
 
+/// The newest finished build, or the newest of any kind if none is finished yet.
+fn best_build(mut builds: Vec<PaperBuild>) -> Option<PaperBuild> {
+    let best = builds.iter().position(|b| b.channel == "STABLE").unwrap_or(0);
+    (best < builds.len()).then(|| builds.swap_remove(best))
+}
+
+/// The newest release of Paper or Fabric for a Minecraft version.
+pub fn newest_build(kind: Kind, version: &str) -> Result<Option<String>> {
+    match kind {
+        Kind::Vanilla => Ok(None),
+        Kind::Paper => Ok(best_build(paper_builds(version)?).map(|b| b.id.to_string())),
+        Kind::Fabric => fabric_part("loader").map(Some),
+    }
+}
+
+/// The newest stable version of one part of Fabric.
+fn fabric_part(part: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Component {
+        version: String,
+        stable: bool,
+    }
+    let all: Vec<Component> = net::get_json(&format!("{FABRIC}/{part}"), &[])?;
+    all.into_iter()
+        .find(|c| c.stable)
+        .map(|c| c.version)
+        .with_context(|| format!("Fabric has no stable {part}"))
+}
+
 /// Newest first.
 fn paper_builds(version: &str) -> Result<Vec<PaperBuild>> {
-    net::get_json(&format!("{PAPER}/versions/{version}/builds"))
+    net::get_json(&format!("{PAPER}/versions/{version}/builds"), &[])
 }
 
 pub fn resolve(kind: Kind, version: &str) -> Result<Download> {
@@ -210,51 +242,36 @@ pub fn resolve(kind: Kind, version: &str) -> Result<Download> {
         .find(|v| v.id == version)
         .with_context(|| format!("Minecraft {version} doesn't exist"))?;
     debug_assert_eq!(entry.sha1.len(), 40);
-    let mut details: Details = net::get_json(&entry.url)?;
+    let mut details: Details = net::get_json(&entry.url, &[])?;
     let java = details.java_version.map_or(8, |j| j.major_version);
 
-    let (url, checksum) = match kind {
+    let (url, checksum, build) = match kind {
         Kind::Vanilla => {
             let file = details
                 .downloads
                 .remove("server")
                 .with_context(|| format!("Mojang doesn't offer a server for {version}"))?;
-            (file.url, Some(Checksum::Sha1(file.sha1)))
+            (file.url, Some(Checksum::Sha1(file.sha1)), None)
         }
         Kind::Paper => {
-            let mut builds = paper_builds(version)?;
-            let best = builds.iter().position(|b| b.channel == "STABLE").unwrap_or(0);
-            if builds.is_empty() {
-                anyhow::bail!("Paper doesn't offer a server for {version}");
-            }
-            let file = builds
-                .swap_remove(best)
+            let mut build = best_build(paper_builds(version)?)
+                .with_context(|| format!("Paper doesn't offer a server for {version}"))?;
+            let file = build
                 .downloads
                 .remove("server:default")
                 .context("Paper's download is missing")?;
-            (file.url, Some(Checksum::Sha256(file.checksums.sha256)))
+            (file.url, Some(Checksum::Sha256(file.checksums.sha256)), Some(build.id.to_string()))
         }
         Kind::Fabric => {
-            #[derive(Deserialize)]
-            struct Component {
-                version: String,
-                stable: bool,
-            }
-            let newest = |part: &str| -> Result<String> {
-                let all: Vec<Component> = net::get_json(&format!("{FABRIC}/{part}"))?;
-                all.into_iter()
-                    .find(|c| c.stable)
-                    .map(|c| c.version)
-                    .with_context(|| format!("Fabric has no stable {part}"))
-            };
-            let (loader, installer) = (newest("loader")?, newest("installer")?);
+            let (loader, installer) = (fabric_part("loader")?, fabric_part("installer")?);
             // Fabric builds this file on request and publishes no checksum for it.
-            (format!("{FABRIC}/loader/{version}/{loader}/{installer}/server/jar"), None)
+            (format!("{FABRIC}/loader/{version}/{loader}/{installer}/server/jar"), None, Some(loader))
         }
     };
 
     Ok(Download {
         url,
+        build,
         checksum,
         java,
         log4j: log4j(kind, &entry.release_time),

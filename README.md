@@ -5,9 +5,13 @@
 Run Minecraft servers on your own computer. Scamper is one small native program for Linux, macOS and Windows. It downloads the server and the right version of Java for you.
 
 - **Vanilla, Paper and Fabric**, from Minecraft 1.8 to the newest release
-- **Console** with commands, colours and history
-- **Players**: see who's online; make operator, kick or ban
+- **Backups** by hand or on a schedule, put back with one click
+- **Updates** to newer versions, with a backup made first
+- **Plugins and mods** from [Modrinth](https://modrinth.com), found, installed and updated inside Scamper
+- **Players**: see who's online, and manage the allowlist, operators and bans
+- **Console** with commands, colours, history and search
 - **Settings** in plain language instead of editing `server.properties`
+- **Your own worlds**: start from a seed, or bring one from single player
 - **Safe by default**: closing Scamper saves and stops your servers first, downloads are verified where the publisher provides a checksum, and old versions get the Log4Shell fix
 
 ## Run it
@@ -22,7 +26,13 @@ The finished program is `target/release/scamper` (`scamper.exe` on Windows). It 
 
 ## Playing with friends
 
-The addresses on a server's page work on your computer and your home network. For friends elsewhere, you need to forward the server's port on your router, or use a private network such as Tailscale. Turn on the allowlist before you open a server to the internet.
+The addresses on a server's page work on your computer and your home network. For friends elsewhere, choose **Invite friends** on the server's page. It offers three ways:
+
+- **Open your router** automatically, if it supports UPnP. The port is only open while the server runs.
+- **playit.gg**, a free service that works with any router.
+- **Tailscale**, a free private network between you and your friends.
+
+Turn on the allowlist before you open a server to the internet.
 
 If friends on your home network can't join a server on a Windows PC, check the firewall. Windows asks whether to allow Java the first time a server starts, and treats some home networks as public. In **Settings > Network & internet**, set your home network to **Private**, and allow Java on private networks. Allowing it on public networks also lets people on places like café Wi-Fi reach your server while it runs.
 
@@ -34,7 +44,15 @@ If friends on your home network can't join a server on a Windows PC, check the f
 | macOS   | `~/Library/Application Support/Scamper` |
 | Windows | `%LOCALAPPDATA%\Scamper\data` |
 
-Each server is an ordinary server folder inside `servers`, so you can back it up or move it like any other. Set `SCAMPER_HOME` to use a different location.
+Each server is an ordinary server folder inside `servers`, so you can move it like any other. Its backups are zip files in its `scamper-backups` folder. They leave out logs, files the server downloads again by itself, and a folder called `backups`, where some plugins keep their own. Copy important backups to another disk, as these are lost if this one fails. Set `SCAMPER_HOME` to use a different location.
+
+## What Scamper connects to
+
+- Mojang, PaperMC, Fabric and Adoptium, to download servers and Java. Mojang is also asked for a player's ID when you add them while a server is stopped.
+- Modrinth, when you open the Plugins or Mods tab. It's sent your search and a fingerprint of each installed file, to look for updates.
+- GitHub, to see whether there's a newer Scamper. You can turn this off in Preferences.
+
+It collects nothing about you.
 
 ## Working on Scamper
 

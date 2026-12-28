@@ -35,6 +35,12 @@ fn main() {
                 say("INFO", &format!("{name} joined the game"));
             }
             ("leave", name) => say("INFO", &format!("{name} left the game")),
+            ("save-off", _) => say("INFO", "Automatic saving is now disabled"),
+            ("save-on", _) => say("INFO", "Automatic saving is now enabled"),
+            ("save-all", _) => {
+                say("INFO", "Saving the game (this may take a moment!)");
+                say("INFO", "Saved the game");
+            }
             ("say", text) => say("INFO", &format!("[Server] {text}")),
             ("hang", _) => loop {
                 std::thread::sleep(Duration::from_secs(1));

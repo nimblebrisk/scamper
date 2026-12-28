@@ -84,7 +84,7 @@ pub fn install(
         let url = format!(
             "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture={arch}&image_type=jre&os={os}&vendor=eclipse"
         );
-        let assets: Vec<Asset> = net::get_json(&url)?;
+        let assets: Vec<Asset> = net::get_json(&url, &[])?;
         if let Some(asset) = assets.into_iter().next() {
             package = Some(asset.binary.package);
             break;

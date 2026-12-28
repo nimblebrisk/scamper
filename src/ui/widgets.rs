@@ -28,6 +28,8 @@ pub enum Icon {
     Check,
     Trash,
     More,
+    Search,
+    Gear,
 }
 
 pub fn icon(painter: &Painter, center: Pos2, kind: Icon, color: Color32) {
@@ -77,6 +79,17 @@ pub fn icon(painter: &Painter, center: Pos2, kind: Icon, color: Color32) {
             painter.line(vec![at(-2.0, -3.5), at(-2.0, -6.0), at(2.0, -6.0), at(2.0, -3.5)], line);
             painter.line(vec![at(-4.5, -3.5), at(-4.0, 6.0), at(4.0, 6.0), at(4.5, -3.5)], line);
         }
+        Icon::Search => {
+            painter.circle_stroke(at(-1.5, -1.5), 4.2, line);
+            painter.line_segment([at(1.6, 1.6), at(5.5, 5.5)], line);
+        }
+        Icon::Gear => {
+            painter.circle_stroke(center, 3.6, line);
+            for i in 0..8 {
+                let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                painter.line_segment([at(cos * 4.2, sin * 4.2), at(cos * 6.6, sin * 6.6)], line);
+            }
+        }
         Icon::More => {
             for x in [-4.5, 0.0, 4.5] {
                 painter.circle_filled(at(x, 0.0), 1.4, color);
@@ -115,6 +128,21 @@ pub fn button(ui: &mut Ui, look: Look, glyph: Option<Icon>, label: &str) -> Resp
         ui.painter().galley_with_override_text_color(at, galley, text);
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A button that's only a picture. `label` says what it does, on hover and to
+/// screen readers.
+pub fn icon_button(ui: &mut Ui, glyph: Icon, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    let hot = response.hovered() || response.has_focus();
+    if hot {
+        ui.painter().rect_filled(rect, RADIUS, HOVER);
+    }
+    focus_ring(ui, rect, &response);
+    icon(ui.painter(), rect.center(), glyph, if hot { TEXT } else { MUTED });
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
 }
 
 pub fn focus_ring(ui: &Ui, rect: Rect, response: &Response) {
@@ -220,6 +248,14 @@ pub fn setting(ui: &mut Ui, label: &str, about: &str, control: impl FnOnce(&mut 
     control(&mut ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout)));
     ui.spacing_mut().item_spacing.y = 0.0;
     hairline(ui);
+}
+
+/// Room for one row of a list. `about` is what a screen reader says, since rows
+/// paint their text themselves.
+pub fn list_row(ui: &mut Ui, height: f32, about: &str) -> Rect {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, about));
+    rect
 }
 
 /// Every server gets its own little block, worked out from its name.

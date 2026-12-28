@@ -13,17 +13,22 @@ use eframe::egui::{
 
 use super::catalog::{Catalog, Load};
 use super::create::CreateForm;
+use super::task::{Task, finish};
+use super::{icons, preferences};
 use super::server::{Action, ServerPage, status_text};
 use super::theme::*;
 use super::widgets::*;
 use crate::core::catalog::{Kind, Version};
 use crate::core::manager::Manager;
 use crate::core::paths::Paths;
+use crate::core::prefs::Prefs;
+use crate::core::release::{self, Release};
 use crate::core::server::{Server, Status};
-use crate::core::{Notify, process};
+use crate::core::{Notify, alerts, backup, process};
 
 enum View {
     Create,
+    Preferences,
     Server(Box<ServerPage>),
 }
 
@@ -47,10 +52,16 @@ pub struct App {
     /// Set while we wait for servers to save before closing the window.
     closing: Option<Instant>,
     quit: bool,
+    /// Close as soon as no server is running, even if something else isn't finished.
+    abandon: bool,
     fit: Fit,
     logo: TextureHandle,
-    /// Whether any server is running, for `quit_request`.
+    /// Whether quitting has to wait for a server, for `quit_request`.
     running: Arc<AtomicBool>,
+    prefs: Prefs,
+    looking: Option<Task<Option<Release>>>,
+    /// A newer Scamper.
+    release: Option<Release>,
 }
 
 impl App {
@@ -58,7 +69,12 @@ impl App {
         super::theme::apply(ctx);
         let repaint = ctx.clone();
         let notify: Notify = Arc::new(move || repaint.request_repaint());
+        let prefs = Prefs::load(&paths);
+        prefs.apply();
         let manager = Manager::open(paths, notify.clone())?;
+        for server in &manager.servers {
+            icons::refresh(ctx, server);
+        }
         let error = (!manager.problems.is_empty()).then(|| manager.problems.join("\n"));
         let view = match manager.servers.first() {
             Some(server) => View::Server(Box::new(ServerPage::new(server.clone()))),
@@ -72,9 +88,13 @@ impl App {
             error,
             closing: None,
             quit: false,
+            abandon: false,
             fit: Fit::Unchecked,
             logo: load_logo(ctx)?,
             running: Arc::default(),
+            looking: prefs.check_updates.then(|| Task::new(ctx, release::newer)),
+            release: None,
+            prefs,
         };
         #[cfg(target_os = "macos")]
         super::macos::before_quit(app.quit_request(ctx));
@@ -98,6 +118,10 @@ impl App {
     /// Supply a version list instead of downloading it.
     pub fn preset_versions(&self, kind: Kind, versions: Vec<Version>) {
         self.catalog.set(kind, Load::Ready(Arc::new(versions)));
+    }
+
+    pub fn preset_build(&self, kind: Kind, version: &str, build: &str) {
+        self.catalog.set_build(kind, version, build.to_owned());
     }
 
     /// Fill small screens, where part of the usual window would be out of reach.
@@ -163,7 +187,11 @@ impl App {
         });
         ui.add_space(10.0);
 
-        let footer = 44.0;
+        if let Some(found) = finish(&mut self.looking) {
+            self.release = found;
+        }
+        let rows = 1.0 + f32::from(!self.manager.servers.is_empty()) + f32::from(self.release.is_some());
+        let footer = 8.0 + rows * 38.0;
         let list = ui.available_height() - footer;
         let mut open = None;
         ScrollArea::vertical().max_height(list).auto_shrink(false).show(ui, |ui| {
@@ -188,6 +216,17 @@ impl App {
                 self.view = View::Create;
             }
         }
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let look = if matches!(self.view, View::Preferences) { Look::Secondary } else { Look::Quiet };
+        if button(ui, look, Some(Icon::Gear), "Preferences").clicked() {
+            self.view = View::Preferences;
+        }
+        if let Some(release) = &self.release {
+            let label = format!("Get Scamper {}", release.version);
+            if button(ui, Look::Secondary, None, &label).on_hover_text("Opens the download page").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&release.page));
+            }
+        }
         if let Some(id) = open {
             self.open(&id);
         }
@@ -208,8 +247,18 @@ impl App {
                     }
                 }
             }
+            View::Preferences => {
+                if preferences::show(ui, &mut self.prefs) {
+                    self.prefs.apply();
+                    if let Err(e) = self.prefs.save(&self.manager.paths) {
+                        self.error = Some(format!("{e:#}"));
+                    }
+                }
+            }
             View::Server(page) => {
-                let Some(action) = page.show(ui, &self.manager) else { return };
+                let Some(action) = page.show(ui, &self.manager, &self.catalog, self.prefs.check_updates) else {
+                    return;
+                };
                 let server = page.server.clone();
                 match action {
                     Action::Start => self.manager.start(&server),
@@ -218,7 +267,15 @@ impl App {
                     Action::Kill => process::kill(&server),
                     Action::StopLeftover(pid) => process::stop_leftover(server, pid),
                     Action::Install => self.manager.install(&server),
-                    Action::CancelInstall => self.manager.cancel_install(&server),
+                    Action::Cancel => server.cancel(),
+                    Action::Update(version) => {
+                        self.error = self.manager.update(&server, version).err().map(|e| format!("{e:#}"));
+                    }
+                    Action::Restore(backup) => {
+                        self.error = backup::restore(&server, backup).err().map(|e| format!("{e:#}"));
+                    }
+                    // The page deals with these.
+                    Action::AskUpdate | Action::CheckUpdates => {}
                     Action::Renamed => {
                         self.manager.servers.sort_by_key(|s| s.config().name.to_lowercase());
                     }
@@ -253,14 +310,15 @@ impl App {
     /// Never drop a running server on the floor: save first, then close.
     pub fn handle_close(&mut self, ctx: &Context) {
         let asked = ctx.input(|i| i.viewport().close_requested());
-        if asked && !self.quit && self.manager.live_count() > 0 {
+        if asked && !self.quit && self.manager.busy_count() > 0 {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if self.closing.is_none() {
                 self.closing = Some(Instant::now());
                 self.manager.stop_all();
             }
         }
-        if self.closing.is_some() && !self.quit && self.manager.live_count() == 0 {
+        let left = if self.abandon { self.manager.live_count() } else { self.manager.busy_count() };
+        if self.closing.is_some() && !self.quit && left == 0 {
             self.quit = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
@@ -271,14 +329,18 @@ impl App {
         dialog("closing").show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new("Saving your worlds").font(semibold(17.0)));
-            let left = self.manager.live_count();
-            let what = if left == 1 { "1 server is".into() } else { format!("{left} servers are") };
-            ui.label(RichText::new(format!("{what} shutting down. Scamper will close when it's done.")).color(MUTED));
+            let what = match self.manager.live_count() {
+                0 => "Finishing up.".to_owned(),
+                1 => "1 server is shutting down.".to_owned(),
+                n => format!("{n} servers are shutting down."),
+            };
+            ui.label(RichText::new(format!("{what} Scamper will close when it's done.")).color(MUTED));
             if since.elapsed() > Duration::from_secs(20) {
                 ui.add_space(8.0);
                 ui.label(RichText::new("This is taking a while. Closing now loses anything not saved yet.").color(MUTED));
                 if button(ui, Look::Danger, None, "Close anyway").clicked() {
                     self.manager.servers.iter().for_each(|s| process::kill(s));
+                    self.abandon = true;
                 }
             } else {
                 ctx.request_repaint_after(Duration::from_secs(1));
@@ -313,7 +375,7 @@ fn server_row(ui: &mut Ui, server: &Server, selected: bool) -> egui::Response {
     focus_ring(ui, rect.shrink(3.0), &response);
 
     let tile = Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(32.0, 32.0));
-    block(ui.painter(), tile, &server.id);
+    icons::draw(ui, tile, &server.id);
     let left = rect.left() + 52.0;
     let width = rect.right() - left - 10.0;
     clipped_text(ui, pos2(left, rect.top() + 18.0), width, &name, medium(14.0), TEXT);
@@ -336,7 +398,8 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.fit_to_screen(ctx);
         self.handle_close(ctx);
-        self.running.store(self.manager.live_count() > 0, Relaxed);
+        self.running.store(self.manager.busy_count() > 0, Relaxed);
+        alerts::set_looking(ctx.input(|i| i.focused && i.viewport().minimized != Some(true)));
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -354,7 +417,7 @@ impl eframe::App for App {
         let deadline = Instant::now() + Duration::from_secs(60);
         // A server that still hasn't stopped is left running, and offered again
         // next time, because ending it by force could lose part of a world.
-        while self.manager.live_count() > 0 && Instant::now() < deadline {
+        while self.manager.busy_count() > 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
     }

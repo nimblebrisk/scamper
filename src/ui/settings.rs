@@ -2,6 +2,7 @@
 //! actually change, and only the ones this version of the server has.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use anyhow::Result;
 use eframe::egui::{
@@ -11,9 +12,13 @@ use eframe::egui::{
 
 use super::app::dialog;
 use super::create::memory_slider;
+use super::icons;
 use super::server::Action;
+use super::task::{Task, choose, finish};
+use super::update::{Check, Offers};
 use super::theme::*;
 use super::widgets::*;
+use crate::core::icon;
 use crate::core::manager::Manager;
 use crate::core::properties::Properties;
 use crate::core::server::{Config, Server, Status};
@@ -25,6 +30,8 @@ pub struct SettingsPage {
     edits: BTreeMap<&'static str, String>,
     name: String,
     memory_gb: f32,
+    restart_after_crash: bool,
+    picking: Option<Task<Option<PathBuf>>>,
     needs_restart: bool,
     confirm_delete: bool,
 }
@@ -45,6 +52,8 @@ impl SettingsPage {
             saved: server.properties().unwrap_or_default(),
             name: config.name.clone(),
             memory_gb: config.memory_mb as f32 / 1024.0,
+            restart_after_crash: config.restart_after_crash,
+            picking: None,
             config,
             edits: BTreeMap::new(),
             needs_restart: false,
@@ -56,6 +65,7 @@ impl SettingsPage {
         !self.edits.is_empty()
             || self.name.trim() != self.config.name
             || (self.memory_gb * 1024.0) as u32 != self.config.memory_mb
+            || self.restart_after_crash != self.config.restart_after_crash
     }
 
     /// Pick up changes made on disk, unless that would throw away someone's edits.
@@ -64,9 +74,9 @@ impl SettingsPage {
             self.needs_restart = false;
         }
         if !self.dirty() {
-            let (restart, confirm) = (self.needs_restart, self.confirm_delete);
-            *self = Self::new(server);
-            (self.needs_restart, self.confirm_delete) = (restart, confirm);
+            let fresh = Self::new(server);
+            let picking = self.picking.take();
+            *self = Self { needs_restart: self.needs_restart, confirm_delete: self.confirm_delete, picking, ..fresh };
         }
     }
 
@@ -96,6 +106,7 @@ impl SettingsPage {
         server.update_config(|c| {
             c.name = name;
             c.memory_mb = memory_mb;
+            c.restart_after_crash = self.restart_after_crash;
         })?;
         let running = server.status().is_live();
         let matters = !self.edits.is_empty() || memory_mb != self.config.memory_mb;
@@ -105,8 +116,8 @@ impl SettingsPage {
         Ok(Some(Action::Renamed))
     }
 
-    pub fn show(&mut self, ui: &mut Ui, server: &Server, status: &Status, manager: &Manager) -> Option<Action> {
-        let mut action = None;
+    pub fn show(&mut self, ui: &mut Ui, server: &Server, status: &Status, manager: &Manager, offers: &Offers) -> Option<Action> {
+        let mut action = self.picked_icon(ui, server);
         if self.dirty() || self.needs_restart {
             let bar = Frame::new().fill(RAISED).inner_margin(Margin::symmetric(28, 12));
             Panel::bottom("save").show_separator_line(false).frame(bar).show(ui, |ui| {
@@ -142,7 +153,9 @@ impl SettingsPage {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 Frame::new().inner_margin(Margin::symmetric(28, 22)).show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(680.0));
-                    self.fields(ui, server, manager);
+                    if let Some(a) = self.fields(ui, server, manager, offers) {
+                        action = Some(a);
+                    }
                     ui.add_space(26.0);
                     if let Some(a) = self.delete_section(ui, server, status) {
                         action = Some(a);
@@ -153,7 +166,60 @@ impl SettingsPage {
         action
     }
 
-    fn fields(&mut self, ui: &mut Ui, server: &Server, manager: &Manager) {
+    fn picked_icon(&mut self, ui: &Ui, server: &Server) -> Option<Action> {
+        let picture = finish(&mut self.picking)??;
+        let result = icon::set(server, &picture);
+        icons::refresh(ui.ctx(), server);
+        self.needs_restart |= server.status().is_live();
+        result.err().map(|e| Action::Failed(format!("{e:#}")))
+    }
+
+    fn icon_row(&mut self, ui: &mut Ui, server: &Server) -> Option<Action> {
+        let mut action = None;
+        setting(ui, "Icon", "Shown here and in Minecraft's multiplayer list. Any picture works.", |ui| {
+            if button(ui, Look::Secondary, None, "Choose picture").clicked() {
+                self.picking = Some(choose(ui.ctx(), |d| {
+                    d.set_title("Choose a picture").add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif"]).pick_file()
+                }));
+            }
+            if icon::path(server).is_file() && icon_button(ui, Icon::Trash, "Remove icon").clicked() {
+                action = icon::remove(server).err().map(|e| Action::Failed(format!("{e:#}")));
+                icons::refresh(ui.ctx(), server);
+                self.needs_restart |= server.status().is_live();
+            }
+        });
+        action
+    }
+
+    fn version_row(&self, ui: &mut Ui, offers: &Offers) -> Option<Action> {
+        let mut action = None;
+        let config = &self.config;
+        let build = config.build.as_ref().map(|b| format!(", build {b}")).unwrap_or_default();
+        let about = format!("{} {}{build}", config.kind.label(), config.version);
+        setting(ui, "Minecraft version", &about, |ui| {
+            let text = match offers.check {
+                _ if !offers.is_empty() => {
+                    if button(ui, Look::Secondary, None, "Choose an update").clicked() {
+                        action = Some(Action::AskUpdate);
+                    }
+                    return;
+                }
+                Check::NotAsked => {
+                    if button(ui, Look::Secondary, None, "Check for updates").clicked() {
+                        action = Some(Action::CheckUpdates);
+                    }
+                    return;
+                }
+                Check::Looking => "Checking for updates…",
+                Check::Failed => "Couldn't check for updates",
+                Check::Done => "Up to date",
+            };
+            ui.label(RichText::new(text).color(MUTED));
+        });
+        action
+    }
+
+    fn fields(&mut self, ui: &mut Ui, server: &Server, manager: &Manager, offers: &Offers) -> Option<Action> {
         ui.spacing_mut().item_spacing.y = 0.0;
         section(ui, "General");
         setting(ui, "Name", "Only shown in Scamper.", |ui| {
@@ -162,10 +228,15 @@ impl SettingsPage {
             r.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Name"));
         });
         self.text(ui, "motd", "Message", "Shown under the server in Minecraft's multiplayer list.");
+        let icon = self.icon_row(ui, server);
+        let update = self.version_row(ui, offers);
         let total = manager.total_memory_mb as f32 / 1024.0;
         setting(ui, "Memory", "More helps with many players, mods or plugins.", |ui| {
             ui.spacing_mut().slider_width = 130.0;
             memory_slider(ui, &mut self.memory_gb, total);
+        });
+        setting(ui, "Start again after a crash", "Waits 10 seconds first, and gives up after a few tries.", |ui| {
+            toggle(ui, &mut self.restart_after_crash, "Start again after a crash");
         });
 
         ui.add_space(22.0);
@@ -194,6 +265,7 @@ impl SettingsPage {
             ui.add_space(10.0);
             hint(ui, "More settings may appear after the server's first start.");
         }
+        icon.or(update)
     }
 
     fn switch(&mut self, ui: &mut Ui, key: &'static str, label: &str, about: &str) {
@@ -266,7 +338,7 @@ impl SettingsPage {
     pub fn delete_section(&mut self, ui: &mut Ui, server: &Server, status: &Status) -> Option<Action> {
         let idle = matches!(status, Status::Stopped | Status::Crashed(_) | Status::NotInstalled(_));
         section(ui, "Delete server");
-        hint(ui, if idle { "Moves the server and its worlds to your computer's trash." } else { "Stop the server first." });
+        hint(ui, if idle { "Moves the server, its worlds and its backups to your computer's trash." } else { "Stop the server first." });
         let pressed = ui
             .add_enabled_ui(idle, |ui| button(ui, Look::Danger, Some(Icon::Trash), "Delete server").clicked())
             .inner;
@@ -280,7 +352,7 @@ impl SettingsPage {
         let modal = dialog("delete").show(ui.ctx(), |ui| {
             ui.set_width(360.0);
             ui.label(RichText::new(format!("Delete {}?", server.config().name)).font(semibold(17.0)));
-            ui.label(RichText::new("Its worlds and settings go to your computer's trash, where you can still get them back.").color(MUTED));
+            ui.label(RichText::new("Its worlds, settings and backups go to your computer's trash, where you can still get them back.").color(MUTED));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if button(ui, Look::Danger, None, "Move to trash").clicked() {

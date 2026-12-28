@@ -1,20 +1,29 @@
-//! One server's page: header, console, players and how to join.
+//! One server's page: header, tabs, console and how to join.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, CentralPanel, Color32, CursorIcon, Frame, Key, Layout, Margin, Panel, Rect,
+    self, Align, CentralPanel, Color32, CursorIcon, Frame, Key, Layout, Margin, Modifiers, Panel, Rect,
     RichText, ScrollArea, Sense, TextEdit, TextFormat, Ui, WidgetInfo, Role, pos2, vec2,
 };
 
+use super::addons::AddonsPage;
+use super::backups::{BackupsPage, open_folder};
+use super::catalog::Catalog;
+use super::icons;
+use super::players::PlayersPage;
 use super::settings::SettingsPage;
+use super::share::{Outcome, Share, with_port};
 use super::theme::*;
+use super::update::{self, Answer, Offers};
 use super::widgets::*;
 use crate::core::log::{Level, LogLine, is_player_name};
 use crate::core::manager::Manager;
 use crate::core::server::{Server, Status};
-use crate::core::{net, process};
+use crate::core::process;
+use crate::core::sharing::{self, Router};
 
 /// Something the page wants done, handled by the app.
 pub enum Action {
@@ -24,15 +33,24 @@ pub enum Action {
     Kill,
     StopLeftover(u32),
     Install,
-    CancelInstall,
+    /// Give up on what's being done to its files.
+    Cancel,
+    Update(String),
+    Restore(PathBuf),
+    /// These two are handled by the page itself.
+    AskUpdate,
+    CheckUpdates,
     Renamed,
     Delete,
     Failed(String),
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Console,
+    Players,
+    Addons,
+    Backups,
     Settings,
 }
 
@@ -40,6 +58,15 @@ pub struct ServerPage {
     pub server: Arc<Server>,
     tab: Tab,
     settings: SettingsPage,
+    players: PlayersPage,
+    addons: AddonsPage,
+    backups: BackupsPage,
+    share: Option<Share>,
+    /// The version chosen in the update window, while it's open.
+    updating: Option<String>,
+    check_updates: bool,
+    /// What to look for in the console, while searching.
+    find: Option<String>,
     command: String,
     history: Vec<String>,
     /// Position in `history` while pressing the up arrow.
@@ -47,6 +74,7 @@ pub struct ServerPage {
     invite: String,
     copied: Option<(String, Instant)>,
     lan: Option<String>,
+    tailscale: Option<String>,
     /// Port, player limit and allowlist, refreshed when the status changes.
     facts: Facts,
     seen: Option<Status>,
@@ -63,7 +91,7 @@ pub fn status_text(status: &Status) -> (&'static str, Color32) {
     match status {
         Status::NotInstalled(None) => ("Not set up", FAINT),
         Status::NotInstalled(Some(_)) => ("Setup failed", RED),
-        Status::Installing { .. } => ("Setting up", AMBER),
+        Status::Installing => ("Setting up", AMBER),
         Status::Stopped => ("Stopped", FAINT),
         Status::Starting => ("Starting", AMBER),
         Status::Running => ("Running", ACCENT),
@@ -79,20 +107,76 @@ impl ServerPage {
             settings: SettingsPage::new(&server),
             server,
             tab: Tab::Console,
+            players: PlayersPage::default(),
+            addons: AddonsPage::default(),
+            backups: BackupsPage::default(),
+            share: None,
+            updating: None,
+            check_updates: false,
+            find: None,
             command: String::new(),
             history: Vec::new(),
             recall: None,
             invite: String::new(),
             copied: None,
             lan: None,
+            tailscale: None,
             facts: Facts::default(),
             seen: None,
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, manager: &Manager) -> Option<Action> {
+    pub fn show(&mut self, ui: &mut Ui, manager: &Manager, catalog: &Catalog, look_for_updates: bool) -> Option<Action> {
         let status = self.server.status();
-        if self.seen.as_ref().map(std::mem::discriminant) != Some(std::mem::discriminant(&status)) {
+        let config = self.server.config();
+        let offers = if config.installed && (look_for_updates || self.check_updates) {
+            Offers::find(catalog, &config)
+        } else {
+            Offers::default()
+        };
+        let action = self.contents(ui, manager, &status, &offers);
+        let action = self.windows(ui, &status, &offers).or(action)?;
+        match action {
+            Action::AskUpdate => {
+                let first = offers.versions.first().map(|v| v.id.clone());
+                self.updating = offers.suggested(&config).or(first);
+                None
+            }
+            Action::CheckUpdates => {
+                self.check_updates = true;
+                None
+            }
+            other => Some(other),
+        }
+    }
+
+    /// Whichever window is open over the page.
+    fn windows(&mut self, ui: &mut Ui, status: &Status, offers: &Offers) -> Option<Action> {
+        if let Some(share) = &mut self.share {
+            match share.show(ui.ctx(), &self.server, self.lan.as_deref()) {
+                Outcome::Open => {}
+                Outcome::Closed => {
+                    self.share = None;
+                    self.refresh();
+                }
+                Outcome::Failed(why) => return Some(Action::Failed(why)),
+            }
+        }
+        if let Some(choice) = &mut self.updating {
+            match update::ask(ui.ctx(), &self.server.config(), offers, status, choice) {
+                Answer::Waiting => {}
+                Answer::No => self.updating = None,
+                Answer::Update(version) => {
+                    self.updating = None;
+                    return Some(Action::Update(version));
+                }
+            }
+        }
+        None
+    }
+
+    fn contents(&mut self, ui: &mut Ui, manager: &Manager, status: &Status, offers: &Offers) -> Option<Action> {
+        if self.seen.as_ref().map(std::mem::discriminant) != Some(std::mem::discriminant(status)) {
             self.seen = Some(status.clone());
             self.refresh();
         }
@@ -101,9 +185,11 @@ impl ServerPage {
         Panel::top("header")
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(Margin { left: 28, right: 28, top: 24, bottom: 0 }))
-            .show(ui, |ui| action = self.header(ui, &status));
+            .show(ui, |ui| action = self.header(ui, status, offers));
 
-        if let Status::Installing { step, progress } = &status {
+        if *status == Status::Installing {
+            let job = self.server.live(|l| l.job.clone());
+            let (step, progress) = job.map_or((String::new(), None), |j| (j.step, j.progress));
             CentralPanel::default().frame(Frame::new().inner_margin(28)).show(ui, |ui| {
                 ui.add_space(24.0);
                 ui.horizontal(|ui| {
@@ -112,15 +198,17 @@ impl ServerPage {
                         ui.label(RichText::new(format!("{:.0}%", p * 100.0)).color(MUTED));
                     }
                 });
-                super::widgets::progress(ui, *progress);
-                hint(ui, "This only happens once per server.");
+                super::widgets::progress(ui, progress);
+                if !self.server.config().installed {
+                    hint(ui, "This only happens once per server.");
+                }
             });
             return action;
         }
         if matches!(status, Status::NotInstalled(_)) {
             CentralPanel::default().frame(Frame::new().inner_margin(28)).show(ui, |ui| {
                 ui.set_max_width(460.0);
-                if let Some(a) = self.settings.delete_section(ui, &self.server, &status) {
+                if let Some(a) = self.settings.delete_section(ui, &self.server, status) {
                     action = Some(a);
                 }
             });
@@ -138,7 +226,7 @@ impl ServerPage {
                         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                             // The rest of the right margin, where the scroll bar goes.
                             Frame::new().inner_margin(Margin { right: 18, ..Margin::ZERO }).show(ui, |ui| {
-                                if let Some(a) = self.rail(ui, &status) {
+                                if let Some(a) = self.rail(ui, status) {
                                     action = Some(a);
                                 }
                             });
@@ -146,10 +234,13 @@ impl ServerPage {
                     });
                 CentralPanel::default()
                     .frame(Frame::new().inner_margin(Margin { left: 28, right: 12, top: 20, bottom: 24 }))
-                    .show(ui, |ui| self.console(ui, &status));
+                    .show(ui, |ui| self.console(ui, status));
             }
+            Tab::Players => action = self.players.show(ui, &self.server, status).or(action),
+            Tab::Addons => action = self.addons.show(ui, &self.server, status).or(action),
+            Tab::Backups => action = self.backups.show(ui, &self.server, status).or(action),
             Tab::Settings => {
-                let shown = self.settings.show(ui, &self.server, &status, manager);
+                let shown = self.settings.show(ui, &self.server, status, manager, offers);
                 if let Some(a) = shown {
                     self.refresh();
                     action = Some(a);
@@ -166,21 +257,32 @@ impl ServerPage {
             max_players: p.number("max-players", 20),
             allowlist: p.flag("white-list", false),
         };
-        self.lan = net::lan_ip().map(|ip| ip.to_string());
+        self.lan = sharing::lan_ip().map(|ip| ip.to_string());
+        self.tailscale = sharing::tailscale_ip().map(|ip| ip.to_string());
+        self.players.reload();
         self.settings.reload(&self.server);
     }
 
-    fn header(&mut self, ui: &mut Ui, status: &Status) -> Option<Action> {
+    fn header(&mut self, ui: &mut Ui, status: &Status, offers: &Offers) -> Option<Action> {
         let mut action = None;
         let config = self.server.config();
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-            block(ui.painter(), rect, &self.server.id);
+            icons::draw(ui, rect, &self.server.id);
             ui.add_space(6.0);
 
             // Lay the buttons out first so a long name shortens instead of pushing them off.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 action = self.controls(ui, status);
+                if let Some(version) = offers.suggested(&config)
+                    && matches!(status, Status::Stopped | Status::Crashed(_) | Status::Running)
+                {
+                    let newer = version != config.version;
+                    let label = if newer { format!("Update to {version}") } else { "Update".to_owned() };
+                    if button(ui, Look::Quiet, None, &label).clicked() {
+                        action = Some(Action::AskUpdate);
+                    }
+                }
                 ui.add_space(8.0);
                 let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
                 let x = area.left();
@@ -216,17 +318,44 @@ impl ServerPage {
             }
             _ => {}
         }
+        let (problem, restart_at) = self.server.live(|l| (l.problem.clone(), l.restart_at));
+        if let Some(at) = restart_at {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let left = at.saturating_duration_since(Instant::now()).as_secs() + 1;
+                ui.label(format!("Starting again in {left} s"));
+                if button(ui, Look::Quiet, None, "Don't start again").clicked() {
+                    self.server.cancel_restart();
+                }
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        if let Some(problem) = problem {
+            ui.add_space(6.0);
+            notice(ui, RED, &problem);
+            if button(ui, Look::Quiet, None, "Dismiss").clicked() {
+                self.server.dismiss_problem();
+            }
+        }
 
-        if !matches!(status, Status::NotInstalled(_) | Status::Installing { .. }) {
+        if !matches!(status, Status::NotInstalled(_) | Status::Installing) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 22.0;
-                if tab(ui, self.tab == Tab::Console, "Console").clicked() {
-                    self.tab = Tab::Console;
-                }
-                if tab(ui, self.tab == Tab::Settings, "Settings").clicked() {
-                    self.tab = Tab::Settings;
-                    self.settings.reload(&self.server);
+                let addons = config.kind.addons().map(|(_, label)| (Tab::Addons, label));
+                let all = [Some((Tab::Console, "Console")), Some((Tab::Players, "Players")), addons];
+                let all = all.into_iter().chain([Some((Tab::Backups, "Backups")), Some((Tab::Settings, "Settings"))]);
+                for (which, label) in all.flatten() {
+                    if tab(ui, self.tab == which, label).clicked() && self.tab != which {
+                        self.tab = which;
+                        match which {
+                            Tab::Console => {}
+                            Tab::Players => self.players.reload(),
+                            Tab::Addons => self.addons.reload(ui, &self.server),
+                            Tab::Backups => self.backups.reload(),
+                            Tab::Settings => self.settings.reload(&self.server),
+                        }
+                    }
                 }
             });
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -239,7 +368,10 @@ impl ServerPage {
     fn controls(&self, ui: &mut Ui, status: &Status) -> Option<Action> {
         match status {
             Status::Stopped | Status::Crashed(_) => {
-                button(ui, Look::Primary, Some(Icon::Play), "Start").clicked().then_some(Action::Start)
+                // Files mustn't change while they're being backed up.
+                let free = self.server.live(|l| l.job.is_none());
+                let start = ui.add_enabled_ui(free, |ui| button(ui, Look::Primary, Some(Icon::Play), "Start"));
+                start.inner.clicked().then_some(Action::Start)
             }
             Status::Starting | Status::Running => {
                 let stop = button(ui, Look::Secondary, Some(Icon::Stop), "Stop").clicked();
@@ -266,8 +398,8 @@ impl ServerPage {
             Status::NotInstalled(_) => button(ui, Look::Primary, Some(Icon::Restart), "Set up")
                 .clicked()
                 .then_some(Action::Install),
-            Status::Installing { .. } => {
-                button(ui, Look::Quiet, None, "Cancel").clicked().then_some(Action::CancelInstall)
+            Status::Installing => {
+                button(ui, Look::Quiet, None, "Cancel").clicked().then_some(Action::Cancel)
             }
         }
     }
@@ -278,15 +410,53 @@ impl ServerPage {
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(Margin { top: 10, ..Margin::ZERO }))
             .show(ui, |ui| {
-                ui.add_enabled_ui(accepts, |ui| self.command_line(ui, accepts));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if self.find.is_some() { "Stop searching" } else { "Search the console" };
+                    let clicked = icon_button(ui, Icon::Search, label).clicked();
+                    let shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F));
+                    if clicked || (shortcut && self.find.is_none()) {
+                        self.find = if self.find.is_some() { None } else { Some(String::new()) };
+                    }
+                    ui.add_enabled_ui(accepts, |ui| self.command_line(ui, accepts));
+                });
             });
+        if let Some(find) = &mut self.find {
+            let mut close = false;
+            Panel::top("find")
+                .show_separator_line(false)
+                .frame(Frame::new().inner_margin(Margin { bottom: 10, ..Margin::ZERO }))
+                .show(ui, |ui| {
+                    let field = TextEdit::singleline(find)
+                        .hint_text(RichText::new("Show only lines with…").color(FAINT))
+                        .margin(Margin::symmetric(14, 9))
+                        .desired_width(f32::INFINITY);
+                    let field = ui.add(field);
+                    field.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Search the console for"));
+                    if find.is_empty() && ui.memory(|m| m.focused().is_none()) {
+                        field.request_focus();
+                    }
+                    close = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+                });
+            if close {
+                self.find = None;
+            }
+        }
+        let find = self.find.as_deref().map(str::to_lowercase).filter(|f| !f.trim().is_empty());
 
         let frame = Frame::new().fill(SIDEBAR).corner_radius(RADIUS).inner_margin(Margin::symmetric(14, 10));
         CentralPanel::default().frame(frame).show(ui, |ui| {
-            let total = self.server.live(|l| l.log.len());
+            // The lines to show, or all of them.
+            let matching: Option<Vec<usize>> = find.map(|find| {
+                self.server.live(|l| {
+                    let lines = l.log.iter().enumerate();
+                    lines.filter(|(_, line)| line.text.to_lowercase().contains(&find)).map(|(i, _)| i).collect()
+                })
+            });
+            let total = matching.as_ref().map_or_else(|| self.server.live(|l| l.log.len()), Vec::len);
             if total == 0 {
                 ui.centered_and_justified(|ui| {
                     let text = match status {
+                        _ if matching.is_some() => "Nothing in the console matches that.",
                         Status::Starting => "Starting…",
                         Status::Detached(_) => "The console isn't available for a server started earlier.",
                         _ => "Press Start and the server's messages will show up here.",
@@ -300,8 +470,10 @@ impl ServerPage {
             let height = ui.text_style_height(&egui::TextStyle::Monospace);
             // Only the visible lines are laid out, so thousands cost nothing.
             ScrollArea::both().auto_shrink(false).stick_to_bottom(true).show_rows(ui, height, total, |ui, rows| {
-                let lines: Vec<LogLine> =
-                    self.server.live(|l| l.log.range(rows.start..rows.end.min(l.log.len())).cloned().collect());
+                let lines: Vec<LogLine> = self.server.live(|l| match &matching {
+                    Some(all) => all[rows].iter().filter_map(|i| l.log.get(*i)).cloned().collect(),
+                    None => l.log.range(rows.start..rows.end.min(l.log.len())).cloned().collect(),
+                });
                 for line in &lines {
                     ui.add(egui::Label::new(console_line(line)).extend());
                 }
@@ -360,6 +532,20 @@ impl ServerPage {
         if let Some(lan) = self.lan.clone() {
             self.address(ui, "On your home network", &lan, port);
         }
+        // Friends elsewhere: whichever ways have been set up in the share window.
+        if let Router::Open(address) = self.server.live(|l| l.router.clone()) {
+            self.copy_row(ui, "On the internet", address);
+        }
+        let public = self.server.config().public_address;
+        if !public.is_empty() {
+            self.copy_row(ui, "Through playit.gg", public);
+        }
+        if let Some(ip) = self.tailscale.clone() {
+            self.address(ui, "On Tailscale", &ip, port);
+        }
+        if button(ui, Look::Secondary, None, "Invite friends").clicked() {
+            self.share = Some(Share::new(&self.server));
+        }
         ui.add_space(18.0);
 
         let players = self.server.live(|l| l.players.clone());
@@ -401,12 +587,7 @@ impl ServerPage {
 
         section(ui, "Files");
         let mut failed = None;
-        let mut open = |folder: std::path::PathBuf| {
-            let result = std::fs::create_dir_all(&folder).and_then(|()| open::that_detached(&folder));
-            if let Err(e) = result {
-                failed = Some(Action::Failed(format!("Couldn't open {}: {e}", folder.display())));
-            }
-        };
+        let mut open = |folder: PathBuf| failed = open_folder(&folder);
         ui.horizontal(|ui| {
             if button(ui, Look::Secondary, Some(Icon::Folder), "Server").clicked() {
                 open(self.server.dir.clone());
@@ -420,9 +601,12 @@ impl ServerPage {
         failed
     }
 
-    /// Click anywhere on the row to copy.
     fn address(&mut self, ui: &mut Ui, label: &str, host: &str, port: u16) {
-        let address = if port == 25565 { host.to_owned() } else { format!("{host}:{port}") };
+        self.copy_row(ui, label, with_port(host, port));
+    }
+
+    /// Click anywhere on the row to copy.
+    fn copy_row(&mut self, ui: &mut Ui, label: &str, address: String) {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Copy {address}")));
         ui.painter().rect_filled(rect, RADIUS, if response.hovered() { HOVER } else { RAISED });
