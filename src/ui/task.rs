@@ -1,8 +1,9 @@
 //! Slow work that mustn't hold up the window.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use directories::UserDirs;
 use eframe::egui::Context;
 use rfd::FileDialog;
 
@@ -29,6 +30,15 @@ pub fn finish<T>(task: &mut Option<Task<T>>) -> Option<T> {
     let done = lock(&task.as_ref()?.0).take()?;
     *task = None;
     Some(done)
+}
+
+/// Open the window for choosing in one of the person's own folders. Without
+/// this, Windows may begin somewhere like its System32 folder.
+pub fn start_in(dialog: FileDialog, folder: fn(&UserDirs) -> Option<&Path>) -> FileDialog {
+    match UserDirs::new().as_ref().and_then(folder).filter(|f| f.is_dir()) {
+        Some(folder) => dialog.set_directory(folder),
+        None => dialog,
+    }
 }
 
 /// Show the system's window for choosing a file or folder. `None` means the

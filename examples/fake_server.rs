@@ -1,7 +1,7 @@
 //! Pretends to be a Minecraft server, for testing Scamper without downloading one
 //! or accepting Minecraft's EULA. Point `SCAMPER_JAVA` at the built binary.
 //!
-//! Extra commands: `join NAME`, `leave NAME`, `crash`, `hang`. Set `FAKE_SAVE_SECONDS`
+//! Extra commands: `join NAME`, `leave NAME`, `crash`, `vanish`, `hang`. Set `FAKE_SAVE_SECONDS`
 //! to make it stop slowly, as a server with a large world does.
 
 use std::io::BufRead;
@@ -35,16 +35,19 @@ fn main() {
                 say("INFO", &format!("{name} joined the game"));
             }
             ("leave", name) => say("INFO", &format!("{name} left the game")),
-            ("save-off", _) => say("INFO", "Automatic saving is now disabled"),
-            ("save-on", _) => say("INFO", "Automatic saving is now enabled"),
+            // Paper 26.3 has this prefix; other servers don't.
+            ("save-off", _) => say("INFO", "System chat: Automatic saving is now disabled"),
+            ("save-on", _) => say("INFO", "System chat: Automatic saving is now enabled"),
             ("save-all", _) => {
-                say("INFO", "Saving the game (this may take a moment!)");
-                say("INFO", "Saved the game");
+                say("INFO", "System chat: Saving the game (this may take a moment!)");
+                say("INFO", "System chat: Saved the game");
             }
             ("say", text) => say("INFO", &format!("[Server] {text}")),
             ("hang", _) => loop {
                 std::thread::sleep(Duration::from_secs(1));
             },
+            // Ends the way a program killed by the system does.
+            ("vanish", _) => std::process::abort(),
             ("crash", _) => {
                 say("ERROR", "Encountered an unexpected exception");
                 eprintln!("java.lang.OutOfMemoryError: Java heap space");

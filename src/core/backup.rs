@@ -13,7 +13,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use super::server::{CONFIG_FILE, Config, Server, Status, Working, write_atomic};
-use super::{alerts, process, world};
+use super::{alerts, paths, process, world};
 
 const FOLDER: &str = "scamper-backups";
 /// Where a restore gets ready, and keeps what it replaces until it's done.
@@ -277,7 +277,7 @@ pub(super) fn prune(server: &Server) {
 }
 
 pub fn delete(server: &Server, backup: &Backup) -> Result<()> {
-    trash::delete(&backup.path).context("Couldn't move the backup to the trash")?;
+    paths::trash(&backup.path).context("Couldn't move the backup to the trash")?;
     server.update(|l| l.backups_changed += 1);
     Ok(())
 }

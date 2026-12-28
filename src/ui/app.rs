@@ -250,6 +250,7 @@ impl App {
             View::Preferences => {
                 if preferences::show(ui, &mut self.prefs) {
                     self.prefs.apply();
+                    alerts::ask();
                     if let Err(e) = self.prefs.save(&self.manager.paths) {
                         self.error = Some(format!("{e:#}"));
                     }

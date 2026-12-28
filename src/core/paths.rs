@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -33,4 +33,18 @@ impl Paths {
     pub fn runtimes(&self) -> PathBuf {
         self.root.join("java")
     }
+}
+
+/// Move a file or folder to the trash.
+pub fn trash(path: &Path) -> Result<(), trash::Error> {
+    #[allow(unused_mut)]
+    let mut trash = trash::TrashContext::new();
+    // The default asks Finder to do it, which needs the person's permission and
+    // holds everything up until they answer.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    trash.delete(path)
 }

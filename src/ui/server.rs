@@ -318,7 +318,7 @@ impl ServerPage {
             }
             _ => {}
         }
-        let (problem, restart_at) = self.server.live(|l| (l.problem.clone(), l.restart_at));
+        let restart_at = self.server.live(|l| l.restart_at);
         if let Some(at) = restart_at {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -329,13 +329,6 @@ impl ServerPage {
                 }
             });
             ui.ctx().request_repaint_after(Duration::from_millis(250));
-        }
-        if let Some(problem) = problem {
-            ui.add_space(6.0);
-            notice(ui, RED, &problem);
-            if button(ui, Look::Quiet, None, "Dismiss").clicked() {
-                self.server.dismiss_problem();
-            }
         }
 
         if !matches!(status, Status::NotInstalled(_) | Status::Installing) {
@@ -360,6 +353,15 @@ impl ServerPage {
             });
             ui.spacing_mut().item_spacing.y = 0.0;
             hairline(ui);
+        }
+        // Below the tabs, so they don't move just as someone goes to click one.
+        if let Some(problem) = self.server.live(|l| l.problem.clone()) {
+            ui.add_space(12.0);
+            notice(ui, RED, &problem);
+            ui.add_space(4.0);
+            if button(ui, Look::Quiet, None, "Dismiss").clicked() {
+                self.server.dismiss_problem();
+            }
         }
         action
     }
@@ -435,7 +437,8 @@ impl ServerPage {
                     if find.is_empty() && ui.memory(|m| m.focused().is_none()) {
                         field.request_focus();
                     }
-                    close = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+                    let free = field.lost_focus() || ui.memory(|m| m.focused().is_none());
+                    close = free && ui.input(|i| i.key_pressed(Key::Escape));
                 });
             if close {
                 self.find = None;

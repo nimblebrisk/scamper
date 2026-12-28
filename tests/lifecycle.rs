@@ -68,8 +68,11 @@ fn explains_a_crash_and_can_start_again() {
     }
     process::start(home.0.clone(), server.clone());
     wait_for(&server, 10, |s| *s == Status::Running);
-    process::stop(&server);
-    wait_for(&server, 10, |s| *s == Status::Stopped);
+    process::command(&server, "vanish");
+    match wait_for(&server, 10, |s| matches!(s, Status::Crashed(_))) {
+        Status::Crashed(why) => assert!(why.contains("stopped unexpectedly"), "{why}"),
+        _ => unreachable!(),
+    }
 }
 
 #[test]

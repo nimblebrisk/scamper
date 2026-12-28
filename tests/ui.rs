@@ -431,6 +431,15 @@ fn searches_the_console() {
     shot(&mut window, "20-find");
     click(&mut window, "Stop searching");
     window.get_by_label_contains("Loading properties");
+
+    // Escape closes it too, even once the search box has let go of the keyboard.
+    click(&mut window, "Search the console");
+    window.get_by_label("Search the console for").type_text("SURVIVAL");
+    window.key_press(Key::Enter);
+    window.run_steps(5);
+    window.key_press(Key::Escape);
+    window.run_steps(5);
+    window.get_by_label("Search the console");
     process::stop(&server_in(&window));
     until(&mut window, "stopped", |app| status(app, "friends") == Status::Stopped);
 }

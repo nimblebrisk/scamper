@@ -13,7 +13,7 @@ use sha1::Digest;
 use super::catalog::Kind;
 use super::net::{self, Checksum};
 use super::server::Server;
-use super::world;
+use super::{paths, world};
 
 const API: &str = "https://api.modrinth.com/v2";
 /// Added to a file's name to keep the server from loading it.
@@ -288,7 +288,7 @@ pub fn update(server: &Server, item: &Installed) -> Result<()> {
     let name = fetch(release, &folder)?;
     let new = folder.join(&name);
     if new != item.path {
-        trash::delete(&item.path).context("Couldn't remove the old version")?;
+        paths::trash(&item.path).context("Couldn't remove the old version")?;
     }
     if !item.on {
         std::fs::rename(&new, folder.join(name + OFF))?;
@@ -311,5 +311,5 @@ pub fn switch(item: &Installed, on: bool) -> Result<()> {
 }
 
 pub fn remove(item: &Installed) -> Result<()> {
-    trash::delete(&item.path).context("Couldn't move the file to the trash")
+    paths::trash(&item.path).context("Couldn't move the file to the trash")
 }

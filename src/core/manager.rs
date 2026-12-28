@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 
 use super::catalog::Kind;
-use super::paths::Paths;
+use super::paths::{self, Paths};
 use super::properties::Properties;
 use super::server::{CONFIG_FILE, Config, Server, Status};
 use super::{Notify, backup, install, process};
@@ -129,7 +129,7 @@ impl Manager {
             bail!("The server is busy: {}", job.step);
         }
         server.cancel_restart();
-        trash::delete(&server.dir).context("Couldn't move the server to the trash")?;
+        paths::trash(&server.dir).context("Couldn't move the server to the trash")?;
         self.servers.retain(|s| s.id != id);
         Ok(())
     }

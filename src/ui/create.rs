@@ -2,13 +2,14 @@
 
 use std::path::PathBuf;
 
+use directories::UserDirs;
 use eframe::egui::{
     self, ComboBox, CursorIcon, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit,
     Ui, WidgetInfo, Role, pos2, vec2,
 };
 
 use super::catalog::{Catalog, Load};
-use super::task::{Task, choose, finish};
+use super::task::{Task, choose, finish, start_in};
 use super::theme::*;
 use super::widgets::*;
 use crate::core::catalog::{Kind, Stability, Version};
@@ -194,7 +195,7 @@ impl CreateForm {
                 }
                 if button(ui, Look::Secondary, None, "Zip file").clicked() {
                     self.choosing = Some(choose(ui.ctx(), |d| {
-                        d.set_title("Choose a zip file with a world in it").add_filter("Zip files", &["zip"]).pick_file()
+                        start_in(d, UserDirs::download_dir).set_title("Choose a zip file with a world in it").add_filter("Zip files", &["zip"]).pick_file()
                     }));
                 }
             });

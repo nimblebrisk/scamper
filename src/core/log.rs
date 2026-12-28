@@ -69,6 +69,8 @@ pub fn event(line: &LogLine) -> Option<Event> {
         return None;
     }
     let text = line.text.as_str();
+    // Paper 26.3 puts this before what vanilla says on its own.
+    let text = text.strip_prefix("System chat: ").unwrap_or(text);
     if text.starts_with("Done (") && text.contains("For help") {
         return Some(Event::Ready);
     }
@@ -177,6 +179,17 @@ mod tests {
         assert_eq!(event(&p("[12:34:56 INFO]: <Alex> Steve joined the game")), None);
         assert_eq!(event(&p("[12:34:56 INFO]: [Alex: Steve left the game")), None);
         assert_eq!(event(&p("Steve joined the game")), None);
+    }
+
+    #[test]
+    fn understands_papers_prefix() {
+        let said = |text: &str| event(&p(&format!("[12:34:56] [Server thread/INFO]: System chat: {text}")));
+        assert_eq!(said("Saved the game"), Some(Event::Saved));
+        assert_eq!(said("Steve joined the game"), Some(Event::Joined("Steve".into())));
+        assert_eq!(said("Steve left the game"), Some(Event::Left("Steve".into())));
+        assert_eq!(said("<Alex> Steve joined the game"), None);
+        assert_eq!(said("[Alex] Saved the game"), None);
+        assert_eq!(event(&p("[12:34:56 INFO]: <Alex> System chat: Saved the game")), None);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use image::{ImageFormat, ImageReader, imageops::FilterType};
 
+use super::paths;
 use super::server::{Server, write_atomic};
 
 /// Minecraft insists on exactly this size.
@@ -29,7 +30,7 @@ pub fn set(server: &Server, picture: &Path) -> Result<()> {
 }
 
 pub fn remove(server: &Server) -> Result<()> {
-    trash::delete(path(server)).context("Couldn't remove the picture")
+    paths::trash(&path(server)).context("Couldn't remove the picture")
 }
 
 /// The picture's size and colours, if there is one.

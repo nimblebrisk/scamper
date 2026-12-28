@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
+use directories::UserDirs;
 use eframe::egui::{
     ComboBox, CentralPanel, DragValue, Frame, Layout, Align, Margin, Panel, RichText, ScrollArea, TextEdit, Ui,
     WidgetInfo, Role,
@@ -14,7 +15,7 @@ use super::app::dialog;
 use super::create::memory_slider;
 use super::icons;
 use super::server::Action;
-use super::task::{Task, choose, finish};
+use super::task::{Task, choose, finish, start_in};
 use super::update::{Check, Offers};
 use super::theme::*;
 use super::widgets::*;
@@ -179,7 +180,7 @@ impl SettingsPage {
         setting(ui, "Icon", "Shown here and in Minecraft's multiplayer list. Any picture works.", |ui| {
             if button(ui, Look::Secondary, None, "Choose picture").clicked() {
                 self.picking = Some(choose(ui.ctx(), |d| {
-                    d.set_title("Choose a picture").add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif"]).pick_file()
+                    start_in(d, UserDirs::picture_dir).set_title("Choose a picture").add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif"]).pick_file()
                 }));
             }
             if icon::path(server).is_file() && icon_button(ui, Icon::Trash, "Remove icon").clicked() {

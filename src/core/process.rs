@@ -41,6 +41,7 @@ pub fn start(paths: Paths, server: Arc<Server>) {
     if !started {
         return;
     }
+    alerts::ask();
     std::thread::spawn(move || {
         if !server.dir.join(install::JAR).is_file() {
             let _ = server.update_config(|c| c.installed = false);
@@ -215,6 +216,8 @@ fn supervise(server: &Arc<Server>, mut child: Child) {
                 (None, Some(code)) if code != 0 => {
                     format!("The server stopped unexpectedly (code {code}). The console may say why.")
                 }
+                // Something outside ended it, so there's no code.
+                _ if was_ready => "The server stopped unexpectedly. The console may say why.".to_owned(),
                 _ => "The server stopped before it was ready. The console may say why.".to_owned(),
             })
         };
