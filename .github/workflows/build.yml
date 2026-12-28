@@ -19,8 +19,8 @@ jobs:
           # An older Ubuntu, because Linux programs only run on systems at least as new as this one.
           - { os: ubuntu-24.04, name: linux-x64 }
           - { os: windows-latest, name: windows-x64 }
-          # The newest macOS machines are often all busy.
-          - { os: macos-15, name: macos-apple-silicon }
+          # Apple silicon machines are often all busy, and an Intel one can build for both.
+          - { os: macos-15-intel, name: macos }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +30,15 @@ jobs:
       # The interface tests need a graphics card, which these machines don't have.
       - run: cargo test --lib --test lifecycle
       - run: cargo build --release
+        if: runner.os != 'macOS'
+      - name: Build one program for Apple silicon and Intel Macs
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+          mkdir -p target/release
+          lipo -create -output target/release/scamper target/{aarch64,x86_64}-apple-darwin/release/scamper
+          lipo target/release/scamper -verify_arch arm64 x86_64
 
       - name: Check it runs on older Linux systems
         if: runner.os == 'Linux'
