@@ -19,7 +19,8 @@ jobs:
           # An older Ubuntu, because Linux programs only run on systems at least as new as this one.
           - { os: ubuntu-24.04, name: linux-x64 }
           - { os: windows-latest, name: windows-x64 }
-          - { os: macos-latest, name: macos-apple-silicon }
+          # The newest macOS machines are often all busy.
+          - { os: macos-15, name: macos-apple-silicon }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
