@@ -1,0 +1,53 @@
+//! Pretends to be a Minecraft server, for testing Scamper without downloading one
+//! or accepting Minecraft's EULA. Point `SCAMPER_JAVA` at the built binary.
+//!
+//! Extra commands: `join NAME`, `leave NAME`, `crash`, `hang`.
+
+use std::io::BufRead;
+use std::time::Duration;
+
+fn say(level: &str, text: &str) {
+    println!("[12:34:56] [Server thread/{level}]: {text}");
+}
+
+fn main() {
+    say("INFO", "Starting minecraft server version 26.4.1");
+    say("INFO", "Loading properties");
+    say("INFO", "Default game type: SURVIVAL");
+    say("INFO", "Preparing level \"world\"");
+    say("WARN", "Ambiguity between arguments [teleport, targets] and [teleport, destination]");
+    std::thread::sleep(Duration::from_millis(300));
+    say("INFO", "Preparing spawn area: 84%");
+    say("INFO", "Done (2.418s)! For help, type \"help\"");
+
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        match line.split_once(' ').unwrap_or((&line, "")) {
+            ("stop", _) => {
+                say("INFO", "Stopping the server");
+                say("INFO", "Saving worlds");
+                std::thread::sleep(Duration::from_millis(200));
+                return;
+            }
+            ("join", name) => {
+                say("INFO", &format!("{name}[/192.168.1.24:51234] logged in with entity id 204"));
+                say("INFO", &format!("{name} joined the game"));
+            }
+            ("leave", name) => say("INFO", &format!("{name} left the game")),
+            ("say", text) => say("INFO", &format!("[Server] {text}")),
+            ("hang", _) => loop {
+                std::thread::sleep(Duration::from_secs(1));
+            },
+            ("crash", _) => {
+                say("ERROR", "Encountered an unexpected exception");
+                eprintln!("java.lang.OutOfMemoryError: Java heap space");
+                eprintln!("\tat net.minecraft.server.MinecraftServer.tick(MinecraftServer.java:903)");
+                std::process::exit(1);
+            }
+            _ => say("INFO", "Unknown or incomplete command, see below for error"),
+        }
+    }
+    // Real servers keep running when their console goes away.
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}

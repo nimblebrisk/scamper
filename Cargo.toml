@@ -1,0 +1,37 @@
+[package]
+name = "scamper"
+version = "0.1.0"
+edition = "2024"
+description = "Run Minecraft servers on your own computer, without the fuss."
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11",
+] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+sha1 = "0.11"
+sha2 = "0.11"
+flate2 = "1"
+tar = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+directories = "6"
+trash = "5"
+open = "5"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu", "eframe"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Dependencies are optimised even in dev builds so the UI stays smooth.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
