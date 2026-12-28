@@ -233,7 +233,7 @@ pub fn block(painter: &Painter, rect: Rect, seed: &str) {
     }
 }
 
-pub fn block_pixels(seed: &str) -> [Color32; 64] {
+fn block_pixels(seed: &str) -> [Color32; 64] {
     // (body, cap): the cap covers the top like grass over soil.
     const MATERIALS: &[([u8; 3], [u8; 3])] = &[
         ([0x7a, 0x55, 0x3c], [0x6b, 0xa3, 0x4c]), // soil and grass

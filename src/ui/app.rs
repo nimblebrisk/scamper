@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use eframe::egui::{
-    self, CentralPanel, Context, CursorIcon, Frame, Id, Margin, Modal, Panel, Rect, RichText,
-    ScrollArea, Sense, Ui, ViewportCommand, WidgetInfo, Role, pos2, vec2,
+    self, CentralPanel, ColorImage, Context, CursorIcon, Frame, Id, Image, Margin, Modal, Panel, Rect,
+    RichText, ScrollArea, Sense, TextureHandle, TextureOptions, Ui, ViewportCommand, WidgetInfo, Role,
+    pos2, vec2,
 };
 
 use super::catalog::{Catalog, Load};
@@ -46,6 +47,7 @@ pub struct App {
     closing: Option<Instant>,
     quit: bool,
     fit: Fit,
+    logo: TextureHandle,
 }
 
 impl App {
@@ -68,6 +70,7 @@ impl App {
             closing: None,
             quit: false,
             fit: Fit::Unchecked,
+            logo: load_logo(ctx)?,
         })
     }
 
@@ -127,7 +130,12 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.add_space(8.0);
+            ui.add_space(4.0);
+            // A whole number of screen pixels to each drawn one, or the logo looks uneven.
+            let drawn = self.logo.resolution_vec2();
+            let pixels = ui.ctx().pixels_per_point();
+            let scale = (26.0 * pixels / drawn.x).round().max(1.0) / pixels;
+            ui.add(Image::new((self.logo.id(), drawn * scale)).alt_text("Scamper logo"));
             ui.label(RichText::new("Scamper").font(semibold(17.0)));
         });
         ui.add_space(10.0);
@@ -254,6 +262,14 @@ impl App {
             }
         });
     }
+}
+
+fn load_logo(ctx: &Context) -> Result<TextureHandle> {
+    let png = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icons/boot.png"))?;
+    let size = [png.width as usize, png.height as usize];
+    let image = ColorImage::from_rgba_unmultiplied(size, &png.rgba);
+    // Keep the drawing's pixels crisp.
+    Ok(ctx.load_texture("logo", image, TextureOptions::NEAREST))
 }
 
 pub(super) fn dialog(id: &'static str) -> Modal {

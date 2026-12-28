@@ -1,3 +1,5 @@
+<img src="assets/icons/scamper.png" alt="A light-blue boot with a wing" width="96">
+
 # Scamper
 
 Run Minecraft servers on your own computer. Scamper is one small native program for Linux, macOS and Windows. It downloads the server and the right version of Java for you.
@@ -52,5 +54,7 @@ SCAMPER_JAVA=$PWD/target/debug/examples/fake_server cargo run
 ## License
 
 Copyright © 2026 nimblebrisk. Scamper is free software under the [GNU General Public License, version 3](LICENSE). You can use, change and share it, but if you share a changed version, you must share its source code under the same license. It comes with no warranty.
+
+The icons are made from one small drawing, `assets/icons/boot.png`; `assets/icons/make.py` rebuilds them after you change it.
 
 The Geist font is included under the [SIL Open Font License](assets/fonts/OFL.txt). Scamper isn't affiliated with Mojang or Microsoft.

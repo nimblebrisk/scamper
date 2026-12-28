@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, IconData, ViewportBuilder};
 use scamper::core::paths::Paths;
-use scamper::ui::{App, SMALLEST_WINDOW, WINDOW, block_pixels};
+use scamper::ui::{App, SMALLEST_WINDOW, WINDOW};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -44,11 +44,6 @@ fn app_icon() -> IconData {
     if cfg!(target_os = "macos") {
         return IconData::default();
     }
-    const SCALE: usize = 16;
-    const SIDE: usize = 8 * SCALE;
-    let pixels = block_pixels("scamper");
-    let rgba = (0..SIDE * SIDE)
-        .flat_map(|i| pixels[(i / SIDE / SCALE) * 8 + (i % SIDE) / SCALE].to_array())
-        .collect();
-    IconData { rgba, width: SIDE as u32, height: SIDE as u32 }
+    let png = include_bytes!("../assets/icons/scamper.png");
+    eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
