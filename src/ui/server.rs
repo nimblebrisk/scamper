@@ -133,12 +133,15 @@ impl ServerPage {
                     .exact_size(248.0)
                     .resizable(false)
                     .show_separator_line(false)
-                    .frame(Frame::new().inner_margin(Margin { left: 8, right: 28, top: 20, bottom: 20 }))
+                    .frame(Frame::new().inner_margin(Margin { left: 8, right: 10, top: 20, bottom: 20 }))
                     .show(ui, |ui| {
                         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                            if let Some(a) = self.rail(ui, &status) {
-                                action = Some(a);
-                            }
+                            // The rest of the right margin, where the scroll bar goes.
+                            Frame::new().inner_margin(Margin { right: 18, ..Margin::ZERO }).show(ui, |ui| {
+                                if let Some(a) = self.rail(ui, &status) {
+                                    action = Some(a);
+                                }
+                            });
                         });
                     });
                 CentralPanel::default()

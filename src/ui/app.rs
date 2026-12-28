@@ -113,9 +113,11 @@ impl App {
                     self.fit = Fit::Done;
                     return;
                 }
-                // The size to go back to when it's no longer maximised.
+                // Where to go back to when it's no longer maximised.
                 let size = room.min(WINDOW.into()).max(SMALLEST_WINDOW.into());
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                let left = ((screen.x - size.x) / 2.0).max(0.0);
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(left, 10.0)));
                 self.fit = Fit::Maximise { shown: false };
                 ctx.request_repaint();
             }

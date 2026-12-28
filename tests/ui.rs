@@ -210,7 +210,7 @@ fn everything_fits_in_the_smallest_window() {
 
 #[test]
 fn small_screens_get_a_maximised_window() {
-    use eframe::egui::{ViewportCommand, ViewportId, vec2};
+    use eframe::egui::{ViewportCommand, ViewportId, pos2, vec2};
 
     let home = Home::new("ui-screen");
     // A laptop, then a handheld PC with large text.
@@ -230,6 +230,8 @@ fn small_screens_get_a_maximised_window() {
             None => assert!(sized.is_none() && maximised.is_none(), "{commands:?}"),
             Some(size) => {
                 assert!(commands[sized.unwrap()].contains(&ViewportCommand::InnerSize(size)), "{commands:?}");
+                let place = ViewportCommand::OuterPosition(pos2(20.0, 10.0));
+                assert!(commands[sized.unwrap()].contains(&place), "{commands:?}");
                 assert!(maximised.unwrap() > sized.unwrap(), "{commands:?}");
             }
         }
