@@ -107,7 +107,11 @@ mod system {
 
     pub fn send(title: &str, text: &str) {
         if let Some(AuthorizationStatus::Authorized | AuthorizationStatus::Provisional) = status() {
-            let _ = Notification::new().title(title).message(text).send_blocking();
+            // Not the notification's own `send_blocking`: it gives up if the window
+            // happens to be redrawing, as it does when a server crashes.
+            if let Err(e) = blocking::send(Notification::new().title(title).message(text)) {
+                eprintln!("Couldn't show a notification: {e}");
+            }
         }
     }
 }
