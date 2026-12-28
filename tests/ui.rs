@@ -12,12 +12,9 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use scamper::core::catalog::{Kind, Stability, Version};
 use scamper::core::process;
 use scamper::core::server::Status;
-use scamper::ui::App;
+use scamper::ui::{App, SMALLEST_WINDOW as SMALLEST};
 
 type Window = Harness<'static, App>;
-
-/// The smallest size the window can be made.
-const SMALLEST: [f32; 2] = [880.0, 440.0];
 
 fn open(home: &Home) -> Window {
     open_sized(home, [1080.0, 700.0])
@@ -217,16 +214,25 @@ fn small_screens_get_a_maximised_window() {
 
     let home = Home::new("ui-screen");
     // A laptop, then a handheld PC with large text.
-    for (screen, expected) in [(vec2(1440.0, 900.0), false), (vec2(1097.0, 617.0), true)] {
+    for (screen, expected) in [(vec2(1440.0, 900.0), None), (vec2(1097.0, 617.0), Some(vec2(1057.0, 527.0)))] {
         let mut window = open(&home);
         window.input_mut().viewports.entry(ViewportId::ROOT).or_default().monitor_size = Some(screen);
-        window.step();
-        let maximised = window
-            .output()
-            .viewport_output
-            .values()
-            .any(|v| v.commands.contains(&ViewportCommand::Maximized(true)));
-        assert_eq!(maximised, expected, "{screen}");
+        let mut commands = vec![];
+        for _ in 0..4 {
+            window.step();
+            let sent = window.output().viewport_output.values().flat_map(|v| v.commands.clone());
+            commands.push(sent.collect::<Vec<_>>());
+        }
+        // First a sensible size to go back to, then, once it's visible, maximised.
+        let sized = commands.iter().position(|c| c.iter().any(|c| matches!(c, ViewportCommand::InnerSize(_))));
+        let maximised = commands.iter().position(|c| c.contains(&ViewportCommand::Maximized(true)));
+        match expected {
+            None => assert!(sized.is_none() && maximised.is_none(), "{commands:?}"),
+            Some(size) => {
+                assert!(commands[sized.unwrap()].contains(&ViewportCommand::InnerSize(size)), "{commands:?}");
+                assert!(maximised.unwrap() > sized.unwrap(), "{commands:?}");
+            }
+        }
     }
 }
 
@@ -262,6 +268,21 @@ fn closing_the_window_stops_servers_first() {
         window.step();
     }
     assert_eq!(status(window.state(), "friends"), Status::Stopped);
+}
+
+/// Cmd+Q on a Mac ends the app without closing the window first.
+#[test]
+fn quitting_without_closing_the_window_stops_servers_too() {
+    use eframe::App as _;
+
+    let home = Home::new("ui-quit");
+    let server = home.ready_server("Friends", 41171);
+    let mut window = open(&home);
+    click(&mut window, "Start");
+    until(&mut window, "running", |app| status(app, "friends") == Status::Running);
+    window.state_mut().on_exit(None);
+    assert_eq!(status(window.state(), "friends"), Status::Stopped);
+    assert!(!server.dir.join("scamper.pid").exists());
 }
 
 /// Needs the internet: `cargo test --test ui -- --ignored`

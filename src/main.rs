@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, IconData, ViewportBuilder};
 use scamper::core::paths::Paths;
-use scamper::ui::{App, WINDOW, block_pixels};
+use scamper::ui::{App, SMALLEST_WINDOW, WINDOW, block_pixels};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -11,7 +11,7 @@ fn main() -> eframe::Result {
             .with_title("Scamper")
             .with_app_id("scamper")
             .with_inner_size(WINDOW)
-            .with_min_inner_size([880.0, 440.0])
+            .with_min_inner_size(SMALLEST_WINDOW)
             .with_icon(app_icon()),
         ..Default::default()
     };
@@ -40,6 +40,10 @@ impl eframe::App for CouldNotOpen {
 }
 
 fn app_icon() -> IconData {
+    // An empty icon means the app bundle's own, which has the shape macOS expects.
+    if cfg!(target_os = "macos") {
+        return IconData::default();
+    }
     const SCALE: usize = 16;
     const SIDE: usize = 8 * SCALE;
     let pixels = block_pixels("scamper");

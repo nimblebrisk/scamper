@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 
 use common::{Home, fake_java, wait_for};
@@ -115,9 +116,12 @@ fn finds_and_stops_a_leftover_server() {
     let mut orphan = std::process::Command::new(fake_java())
         .arg("-Dscamper.server=leftover")
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    // Once it has said something, the OS certainly knows its command line.
+    let mut output = BufReader::new(orphan.stdout.take().unwrap());
+    output.read_line(&mut String::new()).unwrap();
     std::fs::write(server.dir.join("scamper.pid"), orphan.id().to_string()).unwrap();
 
     let manager = Manager::open(home.0.clone(), Arc::new(|| {})).unwrap();

@@ -27,6 +27,14 @@ enum View {
 
 /// The size Scamper opens at, if the screen has room.
 pub const WINDOW: [f32; 2] = [1080.0, 700.0];
+pub const SMALLEST_WINDOW: [f32; 2] = [880.0, 440.0];
+
+/// Progress in checking the window against the screen.
+enum Fit {
+    Unchecked,
+    Maximise { shown: bool },
+    Done,
+}
 
 pub struct App {
     pub manager: Manager,
@@ -37,8 +45,7 @@ pub struct App {
     /// Set while we wait for servers to save before closing the window.
     closing: Option<Instant>,
     quit: bool,
-    /// Whether the window has been checked against the screen.
-    fitted: bool,
+    fit: Fit,
 }
 
 impl App {
@@ -60,7 +67,7 @@ impl App {
             error,
             closing: None,
             quit: false,
-            fitted: false,
+            fit: Fit::Unchecked,
         })
     }
 
@@ -73,14 +80,27 @@ impl App {
     fn fit_to_screen(&mut self, ctx: &Context) {
         /// Room for a title bar and a taskbar, menu bar or dock.
         const SURROUNDINGS: f32 = 90.0;
-        if self.fitted {
-            return;
-        }
-        // Not every system says how big the screen is.
-        let Some(screen) = ctx.input(|i| i.viewport().monitor_size) else { return };
-        self.fitted = true;
-        if screen.x < WINDOW[0] || screen.y < WINDOW[1] + SURROUNDINGS {
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        match self.fit {
+            Fit::Unchecked => {
+                // Not every system says how big the screen is.
+                let Some(screen) = ctx.input(|i| i.viewport().monitor_size) else { return };
+                let room = screen - vec2(40.0, SURROUNDINGS);
+                if room.x >= WINDOW[0] && room.y >= WINDOW[1] {
+                    self.fit = Fit::Done;
+                    return;
+                }
+                // The size to go back to when it's no longer maximised.
+                let size = room.min(WINDOW.into()).max(SMALLEST_WINDOW.into());
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                self.fit = Fit::Maximise { shown: false };
+                ctx.request_repaint();
+            }
+            // Windows forgets this if it's asked before the window has appeared.
+            Fit::Maximise { shown: true } => {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+                self.fit = Fit::Done;
+            }
+            Fit::Maximise { shown: false } | Fit::Done => {}
         }
     }
 
@@ -281,5 +301,22 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+        // The window appears once its first frame has been drawn.
+        if let Fit::Maximise { shown } = &mut self.fit {
+            *shown = true;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The last chance to save. On macOS, Quit (Cmd+Q, the Dock, logging out)
+    /// ends the app without asking the window to close first.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.manager.stop_all();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        // A server that still hasn't stopped is left running, and offered again
+        // next time, because ending it by force could lose part of a world.
+        while self.manager.live_count() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
